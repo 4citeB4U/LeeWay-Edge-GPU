@@ -1,3 +1,15 @@
+/*
+LEEWAY HEADER — DO NOT REMOVE
+REGION: LEEWAY.COMPUTATIONAL_ENGINE.IDENTITY
+TAG: LEEWAY.LCE.FLAGSHIP.001.IDENTITY
+WHAT: Establish permanent LCE product identity.
+WHY: Preserve existing application compatibility.
+WHO: Creator-authorized engineering contributors.
+WHERE: contracts/gpu-platform-contract.test.mjs
+WHEN: Flagship Release 001.
+HOW: Scoped identity repair; preserve service ID.
+LICENSE: Existing repository MIT terms.
+*/
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LEEWAY_GPU_PRODUCT, GPU_TARGET_PLATFORMS, createGpuPlatformContract,
@@ -10,7 +22,7 @@ const observation = (platform, kind = 'DEVICE_EXECUTION') => ({
 
 test('all six platforms share one standalone product without implying implementation', () => {
   assert.equal(LEEWAY_GPU_PRODUCT.serviceId, 'leeway.gpu.service');
-  assert.equal(LEEWAY_GPU_PRODUCT.productName, 'LeeWay Edge GPU');
+  assert.equal(LEEWAY_GPU_PRODUCT.productName, 'LeeWay Computational Engine');
   assert.deepEqual(GPU_TARGET_PLATFORMS, ['WINDOWS', 'LINUX', 'ANDROID', 'MACOS', 'IOS', 'IPADOS']);
   for (const platform of GPU_TARGET_PLATFORMS) {
     const result = describeGpuPlatform({ platform, productionAccepted: true, executionAuthorized: true });
