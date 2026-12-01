@@ -1,0 +1,31 @@
+name: LeeWay Native SHA256d
+
+on:
+  push:
+    paths:
+      - 'native/lce/**'
+      - 'native/windows/software-gpu/leeway-sha256d.cpp'
+      - 'core/cpu-resource-pool.mjs'
+      - 'tests/virtual-gpu/native-sha256d-linux.test.mjs'
+  pull_request:
+    paths:
+      - 'native/lce/**'
+      - 'native/windows/software-gpu/leeway-sha256d.cpp'
+      - 'core/cpu-resource-pool.mjs'
+      - 'tests/virtual-gpu/native-sha256d-linux.test.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  native-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build one shared native source
+        run: cmake -S native/lce -B build/lce && cmake --build build/lce --config Release
+      - name: Dispatch bounded native work through existing pool
+        run: npm run test:native-sha256d

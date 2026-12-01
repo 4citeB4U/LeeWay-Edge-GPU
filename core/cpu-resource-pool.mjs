@@ -18,7 +18,7 @@ import { executeGPU } from '../control/gpu.controller.bridge.js';
 export const CPU_RESOURCE_POOL_SCHEMA = 'leeway.edge-gpu.cpu-resource-pool.v1';
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
-const CAPABILITIES = Object.freeze(['LEEWAY_CPU_COMPUTE', 'LEEWAY_CPU_TENSOR']);
+const CAPABILITIES = Object.freeze(['LEEWAY_CPU_COMPUTE', 'LEEWAY_CPU_TENSOR', 'LEEWAY_CPU_SHA256D']);
 const denied = (state, reason, extra = {}) => Object.freeze({ state, reason, executed: false, verified: false, ...extra });
 const valid = value => typeof value === 'string' && ID.test(value);
 const workerCode = value => typeof value === 'string' && /^[A-Z0-9_:-]{1,160}$/.test(value)
@@ -61,6 +61,15 @@ function taskFootprintBytes(task) {
       input.m <= Math.floor(Number.MAX_SAFE_INTEGER / input.n) &&
       input.m * input.n <= Math.floor(Number.MAX_SAFE_INTEGER / Float32Array.BYTES_PER_ELEMENT)) {
     bytes += input.m * input.n * Float32Array.BYTES_PER_ELEMENT;
+  }
+  if (task?.op === 'SHA256D_BATCH') {
+    const { headerHex, startNonce, count } = task;
+    if (typeof headerHex !== 'string' || !/^[a-fA-F0-9]{160}$/.test(headerHex) ||
+        !Number.isSafeInteger(startNonce) || startNonce < 0 || startNonce > 0xffffffff ||
+        !Number.isSafeInteger(count) || count < 1 || count > 4096 || startNonce + count > 0x100000000) {
+      throw Object.assign(new Error('CPU_TASK_MEMORY_UNMEASURABLE'), { code: 'CPU_TASK_MEMORY_UNMEASURABLE' });
+    }
+    bytes += 80 + count * 32;
   }
   if (!Number.isSafeInteger(bytes) || bytes < 0) {
     throw Object.assign(new Error('CPU_TASK_MEMORY_UNMEASURABLE'), { code: 'CPU_TASK_MEMORY_UNMEASURABLE' });
