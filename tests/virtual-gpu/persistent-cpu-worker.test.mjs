@@ -85,3 +85,18 @@ test('revocation rejects a queued job and shutdown blocks later submissions', as
   assert.equal(status.liveWorkers, 0);
   await assert.rejects(() => f.run(task(), { authorization: auth('CORR-PERSIST-303') }), /WORKER_FACTORY_SHUTDOWN/);
 });
+
+test('worker error payload is failed and the worker is recovered', async () => {
+  class ErrorWorker {
+    constructor() { this.handlers = new Map(); this.threadId = 99; }
+    on(event, handler) { this.handlers.set(event, handler); }
+    postMessage() { queueMicrotask(() => this.handlers.get('message')?.({ kind: 'result', value: { error: 'bad tensor', code: 'TENSOR_INPUT_INVALID' } })); }
+    async terminate() {}
+  }
+  const f = createPersistentNodeCpuWorkerFactory({ WorkerCtor: ErrorWorker, maxWorkers: 1 });
+  await assert.rejects(() => f.run(task(), { authorization: auth('CORR-PERSIST-ERROR') }), error => error?.code === 'TENSOR_INPUT_INVALID');
+  assert.equal(f.status().completedJobs, 0);
+  assert.equal(f.status().failedJobs, 1);
+  assert.equal(f.status().recoveries, 1);
+  await f.shutdown();
+});

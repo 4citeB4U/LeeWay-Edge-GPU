@@ -21,6 +21,52 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const CAPABILITIES = Object.freeze(['LEEWAY_CPU_COMPUTE', 'LEEWAY_CPU_TENSOR']);
 const denied = (state, reason, extra = {}) => Object.freeze({ state, reason, executed: false, verified: false, ...extra });
 const valid = value => typeof value === 'string' && ID.test(value);
+const workerCode = value => typeof value === 'string' && /^[A-Z0-9_:-]{1,160}$/.test(value)
+  ? value : 'CPU_WORKER_EXECUTION_FAILED';
+
+// Structured cloning copies typed-array backing stores into the Node worker.
+// Charge every distinct store once, plus the known tensor result, before asking
+// LDWMD for a lease. Unknown task shapes fail closed rather than silently
+// charging less memory than the worker can hold.
+function taskFootprintBytes(task) {
+  const seenObjects = new Set();
+  const seenBuffers = new Set();
+  let bytes = 0;
+  const visit = value => {
+    if (value === null || ['string', 'number', 'boolean', 'undefined'].includes(typeof value)) return;
+    if (typeof value !== 'object') throw Object.assign(new Error('CPU_TASK_MEMORY_UNMEASURABLE'), { code: 'CPU_TASK_MEMORY_UNMEASURABLE' });
+    if (ArrayBuffer.isView(value)) {
+      const buffer = value.buffer;
+      if (!(buffer instanceof ArrayBuffer)) {
+        throw Object.assign(new Error('CPU_TASK_MEMORY_UNMEASURABLE'), { code: 'CPU_TASK_MEMORY_UNMEASURABLE' });
+      }
+      if (seenBuffers.has(buffer)) return;
+      seenBuffers.add(buffer);
+      bytes += buffer.byteLength;
+      return;
+    }
+    if (value instanceof ArrayBuffer) {
+      if (!seenBuffers.has(value)) { seenBuffers.add(value); bytes += value.byteLength; }
+      return;
+    }
+    if (seenObjects.has(value)) return;
+    seenObjects.add(value);
+    if (Array.isArray(value)) { for (const item of value) visit(item); return; }
+    for (const item of Object.values(value)) visit(item);
+  };
+  visit(task);
+  const input = task?.op === 'TENSOR' ? task.input : null;
+  if (input && Number.isSafeInteger(input.m) && input.m > 0 &&
+      Number.isSafeInteger(input.n) && input.n > 0 &&
+      input.m <= Math.floor(Number.MAX_SAFE_INTEGER / input.n) &&
+      input.m * input.n <= Math.floor(Number.MAX_SAFE_INTEGER / Float32Array.BYTES_PER_ELEMENT)) {
+    bytes += input.m * input.n * Float32Array.BYTES_PER_ELEMENT;
+  }
+  if (!Number.isSafeInteger(bytes) || bytes < 0) {
+    throw Object.assign(new Error('CPU_TASK_MEMORY_UNMEASURABLE'), { code: 'CPU_TASK_MEMORY_UNMEASURABLE' });
+  }
+  return bytes;
+}
 
 /** Real host measurement. No synthetic GPU capacity is derived here. */
 export function measureHostResources(osModule = os) {
@@ -61,7 +107,11 @@ export function createNodeCpuWorkerFactory({
           const timer = setTimeout(() => reject(Object.assign(new Error('CPU_WORKER_TIMEOUT'), { code: 'CPU_WORKER_TIMEOUT' })), timeoutMs);
           worker.once('message', message => {
             clearTimeout(timer);
-            if (message?.kind === 'result') { resolve(message.value); return; }
+            if (message?.kind === 'result' && !message?.value?.error) { resolve(message.value); return; }
+            if (message?.kind === 'result') {
+              reject(Object.assign(new Error(workerCode(message.value?.code)), { code: workerCode(message.value?.code) }));
+              return;
+            }
             reject(Object.assign(new Error('CPU_WORKER_INVALID_MESSAGE'), { code: 'CPU_WORKER_INVALID_MESSAGE' }));
           });
           worker.once('error', error => { clearTimeout(timer); reject(error); });
@@ -118,6 +168,15 @@ export function createPersistentNodeCpuWorkerFactory({
       if (message?.kind !== 'result') {
         failedJobs++;
         job.reject(Object.assign(new Error('CPU_WORKER_INVALID_MESSAGE'), { code: 'CPU_WORKER_INVALID_MESSAGE' }));
+        recover(record);
+        drain();
+        return;
+      }
+      if (message?.value?.error) {
+        failedJobs++;
+        record.job = null;
+        record.busy = false;
+        job.reject(Object.assign(new Error(workerCode(message.value?.code)), { code: workerCode(message.value?.code) }));
         recover(record);
         drain();
         return;
@@ -322,11 +381,18 @@ export function createCpuResourcePool({
     if (invalid) return invalid;
     if (!task || typeof task !== 'object') return denied('BLOCKED', 'TASK_REQUIRED');
 
+    let taskBytes;
+    try { taskBytes = taskFootprintBytes(task); }
+    catch (error) { return denied('BLOCKED', error?.code || 'CPU_TASK_MEMORY_UNMEASURABLE'); }
+
     const measurement = binding.measurement;
     if (resource.logicalWorkers > measurement.logicalCpus) return denied('BLOCKED', 'LOGICAL_WORKERS_EXCEED_MEASURED_CAPACITY', { logicalCpus: measurement.logicalCpus });
     if (resource.logicalWorkers > maxConcurrent) return denied('BLOCKED', 'CONCURRENCY_LIMIT_EXCEEDED', { maxConcurrent });
     if (resource.bytes > maxBytes || resource.bytes > Math.floor(measurement.freeBytes * reserveRatio)) {
       return denied('BLOCKED', 'MEMORY_BUDGET_EXCEEDED', { maxBytes, freeBytes: measurement.freeBytes, reserveRatio });
+    }
+    if (taskBytes > resource.bytes) {
+      return denied('BLOCKED', 'TASK_MEMORY_EXCEEDS_LEASE_REQUEST', { taskBytes, requestedBytes: resource.bytes });
     }
     if (active >= maxConcurrent) return denied('BLOCKED', 'CONCURRENCY_LIMIT_REACHED', { active, maxConcurrent });
 
@@ -347,6 +413,7 @@ export function createCpuResourcePool({
           correlationId: authorization.correlationId,
           logicalWorkers: resource.logicalWorkers,
           bytes: resource.bytes,
+          taskBytes,
           leaseRef: lease.leaseRef
         },
         // The existing controller bridge admits a task by calling run().

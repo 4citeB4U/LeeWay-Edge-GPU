@@ -2,6 +2,7 @@
     "name":  "leeway-edge-gpu",
     "version":  "1.0.0",
     "description":  "Sovereign Edge WebGPU Compute Fabric",
+    "type": "module",
     "main":  "app.js",
     "exports": {
         ".": "./app.js",

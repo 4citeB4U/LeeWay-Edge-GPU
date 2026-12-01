@@ -114,6 +114,35 @@ test('measured capacity and memory budget gates reject oversized requests', asyn
   assert.equal(calls.approve, 0);
 });
 
+test('task buffers and tensor output must fit inside the requested LDWMD lease', async () => {
+  const { pool, calls } = harness();
+  const large = {
+    op: 'TENSOR',
+    input: {
+      m: 32, k: 32, n: 32,
+      A: new Float32Array(32 * 32), B: new Float32Array(32 * 32),
+      bias: new Float32Array(32), activation: 'identity'
+    }
+  };
+  const result = await pool.submit({ authorization: auth(), task: large, resource: resource({ bytes: 1024 }) });
+  assert.equal(result.state, 'BLOCKED');
+  assert.equal(result.reason, 'TASK_MEMORY_EXCEEDS_LEASE_REQUEST');
+  assert.ok(result.taskBytes > result.requestedBytes);
+  assert.equal(calls.acquire, 0);
+  assert.equal(calls.approve, 0);
+  assert.equal(calls.run, 0);
+});
+
+test('shared task memory is rejected before a lease can undercharge it', async () => {
+  const { pool, calls } = harness();
+  const shared = new SharedArrayBuffer(2048);
+  const result = await pool.submit({ authorization: auth(), task: { op: 'TENSOR', input: { A: new Float32Array(shared) } }, resource: resource() });
+  assert.equal(result.state, 'BLOCKED');
+  assert.equal(result.reason, 'CPU_TASK_MEMORY_UNMEASURABLE');
+  assert.equal(calls.acquire, 0);
+  assert.equal(calls.approve, 0);
+});
+
 test('execution uses the existing controller and LDWMD lease, then reports truthful state', async () => {
   const { pool, calls } = harness();
   const result = await pool.submit({ authorization: auth(), task: { type: 'TENSOR', input: {} }, resource: resource() });
