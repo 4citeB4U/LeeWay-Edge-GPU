@@ -22,6 +22,8 @@ There is no native SHA-256d mining export or Stratum client inspected in this ch
 
 The previous Foundry/Coinbase preparation remains historical candidate research only. No provider is selected, active or funded.
 
+The exact Creator handoff sequence, provider links, document preparation and initial security baseline are in `docs/mining/ACCOUNT-LAUNCH-PACKET.md`.
+
 ## Enforced restrictions
 
 `mining/p100-direct-revenue-policy.mjs` makes the following explicit:
