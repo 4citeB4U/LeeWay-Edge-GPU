@@ -53,8 +53,9 @@ test('direct-revenue candidates remain read-only and unconnected', async () => {
     const response = await fetch(`${base}/v1/p100/direct-revenue-readiness`);
     const body = await response.json();
     assert.equal(response.status, 200);
-    assert.equal(body.activation, 'DIRECT_REVENUE_OPERATIONS_WITHHELD');
+    assert.equal(body.activation, 'DIRECT_REVENUE_OPERATIONS_WITHHELD_PENDING_PROMOTION');
     assert.equal(body.policy.credentialsAccepted, false);
     assert.equal(body.braiins.connectionState, 'NOT_CONNECTED');
+    assert.equal(body.promotionPath.status, 'AVAILABLE_NOT_EXECUTED');
   });
 });

@@ -2,12 +2,12 @@
 LEEWAY HEADER — DO NOT REMOVE
 REGION: LEEWAY.MINING.DIVISION.DIRECT_REVENUE
 TAG: LEEWAY.MINING.P100.DIRECT_REVENUE_POLICY.V1
-WHAT: Describe candidate pool and settlement integrations without authorizing external work or funds.
+WHAT: Describe candidate pool and settlement integrations with a governed path from readiness to production.
 WHY: Keep LCE computation separate from external network credit and Creator-controlled treasury settlement.
 WHO: Creator-authorized LeeWay Mining Division contributors.
 WHERE: mining/p100-direct-revenue-policy.mjs
 WHEN: 2026-12-01.
-HOW: Fail closed; expose only non-secret readiness metadata and deny every external side effect.
+HOW: Fail closed at the current gate while accepting independently verified, scoped promotion grants.
 LICENSE: MIT
 */
 
@@ -27,6 +27,18 @@ const readActions = new Map([
   ['MINING_WORKER', new Set(['READ_ASSIGNED_JOB_STATUS'])],
   ['TREASURY_WATCHER', new Set(['READ_POOL_STATUS', 'READ_TREASURY_STATUS'])],
   ['CREATOR', new Set(['READ_POOL_STATUS', 'READ_TREASURY_STATUS'])]
+]);
+
+const promotableActions = new Map([
+  ['MINING_GATEWAY', new Set(['CONNECT_POOL'])],
+  ['MINING_WORKER', new Set(['SUBMIT_SHARE'])],
+  ['CREATOR', new Set(['SET_PAYOUT_ADDRESS', 'SELL_ASSET', 'WITHDRAW'])]
+]);
+
+const promotionEvidenceFields = Object.freeze([
+  'lceExecutionEvidenceId', 'formulaDecisionId', 'runtimeAuthorizationId',
+  'veritasPreReceiptId', 'veritasPostReceiptId', 'receiptReadbackId',
+  'learningReadbackId'
 ]);
 
 const validateProvider = (name, value = {}) => {
@@ -52,23 +64,71 @@ export const P100_DIRECT_REVENUE_POLICY = Object.freeze({
   rentedComputeAllowed: false,
   physicalGpuAccelerationAllowed: false,
   plaintextStratumV1Allowed: false,
-  poolConnectionAuthorized: false,
-  shareSubmissionAuthorized: false,
-  payoutAddressChangeAuthorized: false,
-  automatedSaleAuthorized: false,
-  withdrawalAuthorized: false,
-  accountCreationAuthorized: false,
+  currentExternalActionState: 'WITHHELD_PENDING_PROMOTION',
+  promotionAuthority: 'SCOPED_CREATOR_GRANT_PLUS_INDEPENDENT_RUNTIME_VERIFICATION',
+  promotionIsPermanent: false,
+  accountCreationMode: 'CREATOR_DIRECT_PARTICIPATION_ONLY',
   credentialsAccepted: false,
   privateKeysAccepted: false,
   integrationMode: 'READ_ONLY_METADATA_ONLY'
 });
 
-export function assertP100DirectRevenueActionAllowed({actor, action} = {}) {
+const assertIdentifier = (value, field) => {
+  if (typeof value !== 'string' || value.trim().length < 8) {
+    throw new Error(`P100_PROMOTION_EVIDENCE_INVALID:${field}`);
+  }
+};
+
+export function createP100PromotionRequest({actor, action, creatorGrant, evidence} = {}) {
+  if (!promotableActions.get(actor)?.has(action)) {
+    throw new Error(`P100_DIRECT_REVENUE_ACTION_WITHHELD:${actor}:${action}`);
+  }
+  if (!creatorGrant || typeof creatorGrant !== 'object' || Array.isArray(creatorGrant)) {
+    throw new Error('P100_PROMOTION_CREATOR_GRANT_REQUIRED');
+  }
+  if (creatorGrant.schema !== 'leeway.mining.p100.creator-action-grant.v1' ||
+      creatorGrant.action !== action) {
+    throw new Error('P100_PROMOTION_GRANT_BINDING_INVALID');
+  }
+  assertIdentifier(creatorGrant.grantId, 'grantId');
+  assertIdentifier(creatorGrant.creatorAuthorizationId, 'creatorAuthorizationId');
+  const expiresAt = Date.parse(creatorGrant.expiresAt);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+    throw new Error('P100_PROMOTION_GRANT_EXPIRED');
+  }
+  if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
+    throw new Error('P100_PROMOTION_EVIDENCE_REQUIRED');
+  }
+  for (const field of promotionEvidenceFields) assertIdentifier(evidence[field], field);
+  return Object.freeze({
+    schema: 'leeway.mining.p100.promotion-request.v1',
+    actor,
+    action,
+    creatorGrant: Object.freeze({...creatorGrant}),
+    evidence: Object.freeze({...evidence}),
+    status: 'P100_PROMOTION_READY_FOR_INDEPENDENT_RUNTIME_VERIFICATION'
+  });
+}
+
+export async function assertP100DirectRevenueActionAllowed({
+  actor, action, promotionRequest, verifyPromotion
+} = {}) {
   if (typeof actor !== 'string' || typeof action !== 'string') {
     throw new Error('P100_DIRECT_REVENUE_ACTION_INVALID');
   }
   if (readActions.get(actor)?.has(action)) return true;
-  throw new Error(`P100_DIRECT_REVENUE_ACTION_WITHHELD:${actor}:${action}`);
+  if (!promotableActions.get(actor)?.has(action)) {
+    throw new Error(`P100_DIRECT_REVENUE_ACTION_WITHHELD:${actor}:${action}`);
+  }
+  if (!promotionRequest || promotionRequest.action !== action || promotionRequest.actor !== actor) {
+    throw new Error('P100_PROMOTION_REQUEST_REQUIRED');
+  }
+  if (typeof verifyPromotion !== 'function') {
+    throw new Error('P100_INDEPENDENT_PROMOTION_VERIFIER_REQUIRED');
+  }
+  const result = await verifyPromotion(promotionRequest);
+  if (result?.accepted !== true) throw new Error('P100_PROMOTION_REJECTED_BY_RUNTIME');
+  return true;
 }
 
 export function createP100DirectRevenueReadiness({braiins = {}, unmineable = {}, kraken = {}} = {}) {
@@ -103,6 +163,14 @@ export function createP100DirectRevenueReadiness({braiins = {}, unmineable = {},
       ])
     }),
     lceMiningAdapter: 'NOT_IMPLEMENTED_NO_NATIVE_SHA256D_EXPORT_INSPECTED',
-    activation: 'DIRECT_REVENUE_OPERATIONS_WITHHELD'
+    activation: 'DIRECT_REVENUE_OPERATIONS_WITHHELD_PENDING_PROMOTION',
+    promotionPath: Object.freeze({
+      status: 'AVAILABLE_NOT_EXECUTED',
+      required: Object.freeze([
+        'scoped-creator-action-grant', 'lce-execution-evidence', 'formula-decision',
+        'runtime-authorization', 'veritas-pre-post', 'receipt-readback',
+        'learning-readback', 'independent-runtime-promotion-verification'
+      ])
+    })
   });
 }

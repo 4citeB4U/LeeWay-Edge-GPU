@@ -27,11 +27,13 @@ The previous Foundry/Coinbase preparation remains historical candidate research 
 `mining/p100-direct-revenue-policy.mjs` makes the following explicit:
 
 - pools and exchange are interface candidates, not compute authorities;
-- no account creation, pool connection, share submission, payout-address changes, asset sales or withdrawals are authorized;
+- no account creation, pool connection, share submission, payout-address changes, asset sales or withdrawals are authorized **at the current gate**;
 - no credentials, private keys, or unknown provider fields are accepted;
 - only narrow status reads are modeled;
 - a mining worker has no treasury authority; a treasury watcher has no trading or withdrawal authority; and the Creator must directly approve any future external action;
-- the current implementation reports `DIRECT_REVENUE_OPERATIONS_WITHHELD`.
+- the current implementation reports `DIRECT_REVENUE_OPERATIONS_WITHHELD_PENDING_PROMOTION`.
+
+This is not a permanent read-only lock. A scoped, expiring Creator action grant plus LCE execution, Formula, Runtime, Veritas PRE/POST, Receipt and Learning Ledger evidence can create a promotion request. The actual adapter must independently verify that request before it can perform its one bound action. A promotion is action-specific: accepting a pool connection does not authorize a payout change, sale or withdrawal.
 
 ## Production gates
 
