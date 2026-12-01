@@ -12,6 +12,9 @@
         "./platform-contract": "./contracts/gpu-platform-contract.mjs",
         "./lce-instance-lifecycle": "./sdk/lce-instance-lifecycle.mjs",
         "./lce-provider-preflight": "./sdk/lce-provider-preflight.mjs",
+        "./mining/p100-contract": "./mining/p100-contract.mjs",
+        "./mining/p100-control-plane": "./mining/p100-control-plane.mjs",
+        "./mining/sha256d": "./mining/sha256d.mjs",
         "./product-acceptance": "./contracts/standalone-product-acceptance.mjs",
         "./gpu-bootstrap": "./core/gpu.bootstrap.js"
     },
@@ -24,6 +27,9 @@
                     "test:formula-binding":  "node tests/virtual-gpu/formula-binding-check.mjs",
                     "test:lce-lifecycle": "node --test tests/virtual-gpu/lce-instance-lifecycle.test.mjs",
                     "preflight:lce": "node scripts/lce-provider-preflight-cli.mjs",
+                    "test:mining": "node --test tests/mining/*.test.mjs",
+                    "qualify:p100": "node scripts/p100-qualify.mjs",
+                    "start:p100": "node scripts/p100-control-plane.mjs",
                     "test:portable": "node --test contracts/*.test.mjs tests/virtual-gpu/governed-inference.test.mjs tests/virtual-gpu/model-resource.test.mjs tests/virtual-gpu/node-model-resource.test.mjs tests/virtual-gpu/inference-provider.test.mjs tests/virtual-gpu/tensor-unit.test.mjs tests/virtual-gpu/transformer-buffer-plan.test.mjs",
                     "test:software": "node --test tests/virtual-gpu/software-cpu-host.test.mjs tests/virtual-gpu/software-square-locality.test.mjs tests/virtual-gpu/governed-software-compute.test.mjs tests/virtual-gpu/canonical-provider-readiness.test.mjs tests/virtual-gpu/canonical-formula-software-observation.test.mjs tests/virtual-gpu/software-workload-policy-candidate.test.mjs tests/virtual-gpu/g36-live-formula-ldwmd-guardrails.test.mjs",
                     "bench:governed": "node tests/virtual-gpu/governed-performance.mjs"

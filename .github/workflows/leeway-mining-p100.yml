@@ -1,0 +1,72 @@
+name: LeeWay Mining Division P100
+
+on:
+  push:
+    paths:
+      - '.github/workflows/leeway-mining-p100.yml'
+      - 'deploy/mining-p100/**'
+      - 'docs/mining/**'
+      - 'mining/**'
+      - 'scripts/p100-*.mjs'
+      - 'tests/mining/**'
+      - 'package.json'
+  pull_request:
+    paths:
+      - '.github/workflows/leeway-mining-p100.yml'
+      - 'deploy/mining-p100/**'
+      - 'docs/mining/**'
+      - 'mining/**'
+      - 'scripts/p100-*.mjs'
+      - 'tests/mining/**'
+      - 'package.json'
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Qualify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm run test:mining
+      - run: npm run qualify:p100
+
+  container-smoke:
+    name: Container smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build qualification image
+        run: docker build -f deploy/mining-p100/Dockerfile -t leeway-mining-p100:qualification .
+      - name: Start fail-closed control plane
+        run: docker run -d --name leeway-p100-ci -p 18080:8080 leeway-mining-p100:qualification
+      - name: Verify status and production denial
+        run: |
+          for attempt in {1..20}; do
+            curl --fail --silent http://127.0.0.1:18080/health && break
+            sleep 1
+          done
+          node --input-type=module -e "
+            import assert from 'node:assert/strict';
+            const health = await fetch('http://127.0.0.1:18080/health');
+            assert.equal(health.status, 200);
+            assert.equal((await health.json()).executionAuthorized, false);
+            const status = await fetch('http://127.0.0.1:18080/v1/p100/status');
+            assert.equal((await status.json()).miners.length, 5);
+            const start = await fetch('http://127.0.0.1:18080/v1/p100/start', {method: 'POST'});
+            assert.equal(start.status, 503);
+          "
+      - name: Stop qualification container
+        if: always()
+        run: docker rm --force leeway-p100-ci
