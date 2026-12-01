@@ -47,3 +47,14 @@ test('financial readiness is read-only and preserves zero-spend authority', asyn
     assert.equal(body.activation, 'FINANCIAL_OPERATIONS_WITHHELD');
   });
 });
+
+test('direct-revenue candidates remain read-only and unconnected', async () => {
+  await withServer(async base => {
+    const response = await fetch(`${base}/v1/p100/direct-revenue-readiness`);
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.activation, 'DIRECT_REVENUE_OPERATIONS_WITHHELD');
+    assert.equal(body.policy.credentialsAccepted, false);
+    assert.equal(body.braiins.connectionState, 'NOT_CONNECTED');
+  });
+});

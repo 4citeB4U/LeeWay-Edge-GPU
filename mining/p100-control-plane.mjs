@@ -14,6 +14,7 @@ LICENSE: MIT
 import http from 'node:http';
 import {P100_TARGET, calculateP100Economics} from './p100-contract.mjs';
 import {createP100FinancialReadiness} from './p100-financial-monitoring.mjs';
+import {createP100DirectRevenueReadiness} from './p100-direct-revenue-policy.mjs';
 
 const json = (response, status, body) => {
   const bytes = Buffer.from(JSON.stringify(body));
@@ -50,6 +51,7 @@ export function createP100Snapshot({economicAssumptions} = {}) {
 export function createP100RequestHandler(options = {}) {
   const snapshot = createP100Snapshot(options);
   const financialReadiness = createP100FinancialReadiness();
+  const directRevenueReadiness = createP100DirectRevenueReadiness();
   return (request, response) => {
     const url = new URL(request.url ?? '/', 'http://p100.invalid');
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -63,6 +65,9 @@ export function createP100RequestHandler(options = {}) {
     }
     if (request.method === 'GET' && url.pathname === '/v1/p100/financial-readiness') {
       return json(response, 200, financialReadiness);
+    }
+    if (request.method === 'GET' && url.pathname === '/v1/p100/direct-revenue-readiness') {
+      return json(response, 200, directRevenueReadiness);
     }
     if (request.method === 'POST' && url.pathname === '/v1/p100/start') {
       return json(response, 503, {
