@@ -20,8 +20,9 @@ test('control plane is live while execution remains withheld', async () => {
     assert.equal(health.executionAuthorized, false);
     assert.equal(status.miners.length, 5);
     assert.ok(status.miners.every(miner => miner.state === 'UNENROLLED'));
-    assert.equal(status.executionPlane, 'WITHHELD_PENDING_AUTHENTICATED_ASIC_WORKERS');
-    assert.equal(status.economicsStatus, 'SCENARIO_NOT_LIVE_REVENUE');
+    assert.equal(status.executionPlane, 'WITHHELD_PENDING_QUALIFIED_LEEWAY_COMPUTE_WORKERS');
+    assert.equal(status.economicsStatus, 'WITHHELD_PENDING_MEASURED_LEEWAY_EFFICIENCY');
+    assert.equal(status.economics, null);
   });
 });
 
@@ -32,5 +33,17 @@ test('start route fails closed without the full authority chain', async () => {
     assert.equal(response.status, 503);
     assert.equal(body.status, 'P100_PRODUCTION_AUTHORITY_REQUIRED');
     assert.ok(body.required.includes('pool-and-payout-authorization'));
+  });
+});
+
+test('financial readiness is read-only and preserves zero-spend authority', async () => {
+  await withServer(async base => {
+    const response = await fetch(`${base}/v1/p100/financial-readiness`);
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.policy.creatorExclusiveFinancialAuthority, true);
+    assert.equal(body.policy.newCommitmentLimitUsd, 0);
+    assert.equal(body.policy.transfersAuthorized, false);
+    assert.equal(body.activation, 'FINANCIAL_OPERATIONS_WITHHELD');
   });
 });

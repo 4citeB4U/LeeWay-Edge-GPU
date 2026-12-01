@@ -14,6 +14,7 @@
         "./lce-provider-preflight": "./sdk/lce-provider-preflight.mjs",
         "./mining/p100-contract": "./mining/p100-contract.mjs",
         "./mining/p100-control-plane": "./mining/p100-control-plane.mjs",
+        "./mining/p100-financial-monitoring": "./mining/p100-financial-monitoring.mjs",
         "./mining/sha256d": "./mining/sha256d.mjs",
         "./product-acceptance": "./contracts/standalone-product-acceptance.mjs",
         "./gpu-bootstrap": "./core/gpu.bootstrap.js"

@@ -15,6 +15,9 @@ export const P100_TARGET = Object.freeze({
   divisionId: 'LEEWAY.MINING.DIVISION',
   projectId: 'LEEWAY.MINING.P100',
   algorithm: 'SHA-256d',
+  executionArchitecture: 'LEEWAY_SOFTWARE_DEFINED_CPU_RAM',
+  physicalGraphicsGpuAllowed: false,
+  conventionalMiningHardwareProcurementAllowed: false,
   targetPetahashesPerSecond: 100,
   schedule: '24/7/365',
   miners: Object.freeze(Array.from({length: 5}, (_, index) => Object.freeze({
@@ -101,8 +104,9 @@ export function assessP100Admission({measurements, authority, economics} = {}) {
         measured.petahashesPerSecond < target.targetPetahashesPerSecond) {
       blockers.push(`P100_HASHRATE_TARGET_NOT_MET:${target.minerId}`);
     }
-    if (!finite(measured.joulesPerTerahash) || !evidenceId(measured.evidenceId)) {
-      blockers.push(`P100_EFFICIENCY_EVIDENCE_INVALID:${target.minerId}`);
+    if (!finite(measured.joulesPerTerahash) ||
+        !evidenceId(measured.executionEvidenceId)) {
+      blockers.push(`P100_EXECUTION_EVIDENCE_INVALID:${target.minerId}`);
     }
   }
 
