@@ -93,7 +93,9 @@ for(const [name,make]of [['Qwen2',qwenPlan],['quantized Qwen2 with Q/K/V bias',q
 test('Qwen3 planner accepts GQA, Q/K RMSNorm and bias-free quantized weights',async()=>{
  const plan=qwen3Plan(),allocation=await planTransformerBuffers(options(plan));
  assert.equal(allocation.architecture,'qwen3');
- assert(plan.requiredTensors===undefined || allocation.weightChunks.some(chunk=>chunk.tensor==='blk.0.attn_q_norm.weight'));
+ const plannedNames=new Set(allocation.weightChunks.map(chunk=>chunk.tensor));
+ assert(plannedNames.has('blk.0.attn_q_norm.weight'),'Qwen3 Q RMSNorm tensor was not planned');
+ assert(plannedNames.has('blk.0.attn_k_norm.weight'),'Qwen3 K RMSNorm tensor was not planned');
  assert.equal(allocation.authority,'NOT_GRANTED_BY_BUFFER_PLAN');
 });
 test('planner digest binds model source, context, read budget and device limits',async()=>{
