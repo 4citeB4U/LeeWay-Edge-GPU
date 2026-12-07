@@ -56,7 +56,13 @@ export async function planTransformerBuffers({plan,maxReadBytes,deviceLimits}={}
    const ropeBase=session.meta[session.arch+'.rope.freq_base'+(session.arch==='gemma4'&&session.swa[g.index]?'_swa':'')];
    if(!Number.isFinite(ropeBase)||ropeBase<=0||g.hd%2)fail('BUFFER_PLAN_ROPE_PROFILE_UNSUPPORTED');
    for(const key of ['attn_q.bias','attn_k.bias','attn_v.bias'])if(session.byName.has(p+key)){shape(p+key,[key==='attn_q.bias'?g.hd*session.heads:g.kvWidth]);vectorNames.add(p+key);}
-   if(session.arch==='gemma4'){
+    if(session.arch==='qwen3'){
+     shape(p+'attn_q_norm.weight',[g.hd]);vectorNames.add(p+'attn_q_norm.weight');
+     if(!g.shared){shape(p+'attn_k_norm.weight',[g.hd]);vectorNames.add(p+'attn_k_norm.weight');}
+     // Qwen3 uses per-head Q/K RMSNorm and no Q/K/V bias tensors.
+     if(session.byName.has(p+'attn_q.bias')||session.byName.has(p+'attn_k.bias')||session.byName.has(p+'attn_v.bias'))fail('BUFFER_PLAN_QWEN3_BIAS_UNSUPPORTED');
+    }
+    if(session.arch==='gemma4'){
     shape(p+'attn_q_norm.weight',[g.hd]);vectorNames.add(p+'attn_q_norm.weight');
     if(!g.shared){shape(p+'attn_k_norm.weight',[g.hd]);vectorNames.add(p+'attn_k_norm.weight');}
     for(const key of ['post_attention_norm.weight','post_ffw_norm.weight','post_norm.weight']){shape(p+key,[session.d]);vectorNames.add(p+key);}
@@ -97,9 +103,9 @@ export async function planTransformerBuffers({plan,maxReadBytes,deviceLimits}={}
    op(16);if(session.arch==='gemma4')op(32);
    if(session.perLayer){op(16);mat('per_layer_model_proj.weight');for(let i=0;i<4;i++)op(32);}
    for(const g of session.graph){const p=g.prefix,gemma=session.arch==='gemma4';
-    op(32);mat(p+'attn_q.weight');if(gemma||parts.has(p+'attn_q.bias'))op(32);op(32);
+    op(32);mat(p+'attn_q.weight');if(gemma||session.arch==='qwen3'||parts.has(p+'attn_q.bias'))op(32);op(32);
     if(!g.shared){mat(p+'attn_k.weight');if(parts.has(p+'attn_v.weight'))mat(p+'attn_v.weight');
-     if(gemma){op(32);op(32);}else{if(parts.has(p+'attn_k.bias'))op(32);if(parts.has(p+'attn_v.bias'))op(32);}
+     if(gemma||session.arch==='qwen3'){op(32);if(gemma)op(32);}else{if(parts.has(p+'attn_k.bias'))op(32);if(parts.has(p+'attn_v.bias'))op(32);}
      op(32);op(16);
     }
     op(32);mat(p+'attn_output.weight');if(gemma)op(32);op(32);op(32);

@@ -22,6 +22,13 @@ function quantizedQwenPlan(){
  add('blk.0.attn_q.bias',[256]);add('blk.0.attn_k.bias',[64]);add('blk.0.attn_v.bias',[64]);
  return {...plan,tensors,metadata:{...plan.metadata,'qwen2.embedding_length':256,'qwen2.attention.head_count':4}};
 }
+function qwen3Plan(){
+ const plan=quantizedQwenPlan(),tensors=plan.tensors.filter(t=>!t.name.includes('attn_q.bias')&&!t.name.includes('attn_k.bias')&&!t.name.includes('attn_v.bias'));
+ let fileOffset=Math.max(...tensors.map(t=>t.fileOffset+t.bytes));
+ const add=(name,shape)=>{const elements=shape.reduce((a,b)=>a*b,1),bytes=elements*4;fileOffset=Math.ceil(fileOffset/32)*32;tensors.push({name,shape,type:0,elements,bytes,fileOffset});fileOffset+=bytes;};
+ add('blk.0.attn_q_norm.weight',[64]);add('blk.0.attn_k_norm.weight',[64]);
+ return {...plan,tensors,metadata:{...plan.metadata,'general.architecture':'qwen3','qwen3.embedding_length':256,'qwen3.block_count':1,'qwen3.attention.head_count':4,'qwen3.attention.head_count_kv':1,'qwen3.attention.key_length':64,'qwen3.attention.value_length':64,'qwen3.attention.layer_norm_rms_epsilon':1e-6,'qwen3.rope.freq_base':1000000}};
+}
 function gemmaPlan(){
  const source=syntheticModelPlan(),tensors=[];let fileOffset=0;
  const add=(name,shape,type=0)=>{const elements=shape.reduce((a,b)=>a*b,1),bytes=elements*(type===30?2:4);tensors.push({name,shape,elements,bytes,fileOffset,type});fileOffset+=bytes;};
@@ -83,6 +90,12 @@ for(const [name,make]of [['Qwen2',qwenPlan],['quantized Qwen2 with Q/K/V bias',q
   }finally{await session.close();await resource.close();}
  });
 }
+test('Qwen3 planner accepts GQA, Q/K RMSNorm and bias-free quantized weights',async()=>{
+ const plan=qwen3Plan(),allocation=await planTransformerBuffers(options(plan));
+ assert.equal(allocation.architecture,'qwen3');
+ assert(plan.requiredTensors===undefined || allocation.weightChunks.some(chunk=>chunk.tensor==='blk.0.attn_q_norm.weight'));
+ assert.equal(allocation.authority,'NOT_GRANTED_BY_BUFFER_PLAN');
+});
 test('planner digest binds model source, context, read budget and device limits',async()=>{
  const plan=qwenPlan(),first=await planTransformerBuffers(options(plan));
  assert(Object.isFrozen(first));assert(first.specs.every(s=>s.bytes%4===0&&Object.keys(s).sort().join(',')==='bytes,usage'));

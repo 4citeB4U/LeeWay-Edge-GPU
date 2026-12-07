@@ -16,7 +16,7 @@ const finiteInteger=(v,min,max,k)=>{if(!Number.isSafeInteger(v)||v<min||v>max)th
 export class LeeWayTransformerSession{
   constructor({device,base,plan,modelResource}){
    this.device=device;this.base=base;this.modelResource=modelResource;this.plan=structuredClone(plan);plan=this.plan;this.arch=plan.metadata['general.architecture'];
-  if(!['qwen2','gemma4'].includes(this.arch))throw Error('MODEL_ARCHITECTURE_UNSUPPORTED');
+  if(!['qwen2','qwen3','gemma4'].includes(this.arch))throw Error('MODEL_ARCHITECTURE_UNSUPPORTED');
   this.meta=plan.metadata;this.byName=new Map(plan.tensors.map(t=>[t.name,t]));
   const get=(key)=>this.meta[this.arch+'.'+key];
   this.d=finiteInteger(get('embedding_length'),64,8192,'embedding');this.layers=finiteInteger(get('block_count'),1,80,'layers');
@@ -41,7 +41,7 @@ export class LeeWayTransformerSession{
    this.graph.push(layer);
    for(const name of ['attn_norm.weight','attn_q.weight','attn_output.weight','ffn_norm.weight','ffn_gate.weight','ffn_up.weight','ffn_down.weight'])required.add(prefix+name);
    if(this.arch==='qwen2')for(const name of ['attn_q.bias','attn_k.bias','attn_v.bias'])if(this.byName.has(prefix+name))required.add(prefix+name);
-   if(!layer.shared){required.add(prefix+'attn_k.weight');if(this.byName.has(prefix+'attn_v.weight'))required.add(prefix+'attn_v.weight');if(this.arch==='gemma4')required.add(prefix+'attn_k_norm.weight');}
+   if(!layer.shared){required.add(prefix+'attn_k.weight');if(this.byName.has(prefix+'attn_v.weight'))required.add(prefix+'attn_v.weight');if(this.arch==='gemma4'||this.arch==='qwen3'){required.add(prefix+'attn_k_norm.weight');required.add(prefix+'attn_q_norm.weight');}}
    if(this.arch==='gemma4')for(const name of ['attn_q_norm.weight','post_attention_norm.weight','post_ffw_norm.weight','inp_gate.weight','proj.weight','post_norm.weight','layer_output_scale.weight'])required.add(prefix+name);
    if(this.byName.has(prefix+'ffn_gate_exps.weight')||this.byName.has(prefix+'ffn_gate_inp.weight'))throw Error('MODEL_MOE_NOT_IMPLEMENTED');
   }
@@ -52,7 +52,7 @@ export class LeeWayTransformerSession{
    shape(p+'attn_q.weight',[this.d,g.hd*this.heads]);shape(p+'attn_output.weight',[g.hd*this.heads,this.d]);
    shape(p+'ffn_gate.weight',[this.d,g.ff]);shape(p+'ffn_up.weight',[this.d,g.ff]);shape(p+'ffn_down.weight',[g.ff,this.d]);
    shape(p+'attn_norm.weight',[this.d]);shape(p+'ffn_norm.weight',[this.d]);
-   if(!g.shared){shape(p+'attn_k.weight',[this.d,g.kvWidth]);if(this.byName.has(p+'attn_v.weight'))shape(p+'attn_v.weight',[this.d,g.kvWidth]);}
+   if(!g.shared){shape(p+'attn_k.weight',[this.d,g.kvWidth]);if(this.byName.has(p+'attn_v.weight'))shape(p+'attn_v.weight',[this.d,g.kvWidth]);if(this.arch==='qwen3'){shape(p+'attn_q_norm.weight',[g.hd]);shape(p+'attn_k_norm.weight',[g.hd]);}}
   }
   if(this.perLayer){shape('per_layer_token_embd.weight',[this.perLayer*this.layers,this.vocab]);shape('per_layer_model_proj.weight',[this.d,this.perLayer*this.layers]);shape('per_layer_proj_norm.weight',[this.perLayer]);}
   this.required=[...required];let bytes=0;
@@ -133,10 +133,10 @@ export class LeeWayTransformerSession{
      o.element(batch,s.pleProjection,null,s.ple,n,4,{scale:1/Math.sqrt(2),broadcast:true});
     }
     for(const g of this.graph){
-     const p=g.prefix,gemma=this.arch==='gemma4';
+     const p=g.prefix,gemma=this.arch==='gemma4',qwen3=this.arch==='qwen3',qkNorm=gemma||qwen3;
      o.norm(batch,s.h,this.vector(p+'attn_norm.weight'),s.norm,this.d,{epsilon:this.eps});
      this.mat(batch,p+'attn_q.weight',s.norm,s.q);
-     if(gemma)o.norm(batch,s.q,this.vector(p+'attn_q_norm.weight'),s.qNorm,g.hd,{groups:this.heads,epsilon:this.eps});
+     if(qkNorm)o.norm(batch,s.q,this.vector(p+'attn_q_norm.weight'),s.qNorm,g.hd,{groups:this.heads,epsilon:this.eps});
      else this.addBias(batch,p+'attn_q.bias',s.q,s.qNorm,g.hd*this.heads);
      const ropeBase=this.meta[this.arch+'.rope.freq_base'+(gemma&&this.swa[g.index]?'_swa':'')];
      const factors=gemma&&!this.swa[g.index]?this.vector('rope_freqs.weight'):null;
@@ -144,7 +144,7 @@ export class LeeWayTransformerSession{
      if(!g.shared){
       this.mat(batch,p+'attn_k.weight',s.norm,s.k);
       if(this.weights.has(p+'attn_v.weight'))this.mat(batch,p+'attn_v.weight',s.norm,s.v);else o.copy(batch,s.k,s.v,g.kvWidth*4);
-      if(gemma){o.norm(batch,s.k,this.vector(p+'attn_k_norm.weight'),s.kNorm,g.hd,{groups:this.kvHeads,epsilon:this.eps});o.norm(batch,s.v,null,s.vNorm,g.hd,{groups:this.kvHeads,epsilon:this.eps});}
+      if(gemma||qwen3){o.norm(batch,s.k,this.vector(p+'attn_k_norm.weight'),s.kNorm,g.hd,{groups:this.kvHeads,epsilon:this.eps});if(gemma)o.norm(batch,s.v,null,s.vNorm,g.hd,{groups:this.kvHeads,epsilon:this.eps});else o.copy(batch,s.v,s.vNorm,g.kvWidth*4);}
       else{this.addBias(batch,p+'attn_k.bias',s.k,s.kNorm,g.kvWidth);this.addBias(batch,p+'attn_v.bias',s.v,s.vNorm,g.kvWidth);}
       o.rope(batch,s.kNorm,s.kRope,g.hd,this.kvHeads,position,ropeBase,{factors});
       o.storeKV(batch,s.kRope,s.vNorm,this.kv[g.index].key,this.kv[g.index].value,g.kvWidth,position);
