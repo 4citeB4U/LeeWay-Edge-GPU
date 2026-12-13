@@ -99,6 +99,38 @@ test('sparse arrays and extra array properties fail closed (original defect)', (
   assert.throws(() => JSON.parse('[,1]'), SyntaxError);
 });
 
+test('inherited indices, out-of-range, symbol and hidden array properties fail closed', () => {
+  class InheritedArray extends Array {}
+  InheritedArray.prototype[0] = 9;
+  const inherited = new InheritedArray(2);
+  inherited[1] = 'x';
+  assert.throws(() => canonicalEvidenceBytes(inherited), /LCE_EVIDENCE_SPARSE_ARRAY_INVALID/);
+
+  const outOfRange = [1]; outOfRange['4294967295'] = 'hidden';
+  assert.throws(() => canonicalEvidenceBytes(outOfRange), /LCE_EVIDENCE_ARRAY_PROPERTY_INVALID/);
+
+  const symbolKeyed = [1]; symbolKeyed[Symbol('evidence')] = 2;
+  assert.throws(() => canonicalEvidenceBytes(symbolKeyed), /LCE_EVIDENCE_ARRAY_PROPERTY_INVALID/);
+
+  const hidden = [1]; Object.defineProperty(hidden, 'note', {value: 'x', enumerable: false});
+  assert.throws(() => canonicalEvidenceBytes(hidden), /LCE_EVIDENCE_ARRAY_PROPERTY_INVALID/);
+});
+
+test('hidden, symbol and accessor object properties fail closed', () => {
+  const hidden = {a: 1}; Object.defineProperty(hidden, 'b', {value: 2, enumerable: false});
+  assert.throws(() => canonicalEvidenceBytes(hidden), /LCE_EVIDENCE_OBJECT_PROPERTY_INVALID/);
+  const symbol = {a: 1}; symbol[Symbol('x')] = 2;
+  assert.throws(() => canonicalEvidenceBytes(symbol), /LCE_EVIDENCE_OBJECT_PROPERTY_INVALID/);
+  const accessor = {a: 1}; Object.defineProperty(accessor, 'b', {get: () => 2, enumerable: true});
+  assert.throws(() => canonicalEvidenceBytes(accessor), /LCE_EVIDENCE_OBJECT_PROPERTY_INVALID/);
+});
+
+test('excessive nesting fails closed', () => {
+  let deep = 1;
+  for (let i = 0; i < 70; i += 1) deep = [deep];
+  assert.throws(() => canonicalEvidenceBytes(deep), /LCE_EVIDENCE_DEPTH_INVALID/);
+});
+
 test('null placement and distinct nested evidence remain distinguishable', () => {
   const a = canonicalEvidenceBytes({list: [null, 1]});
   const b = canonicalEvidenceBytes({list: [1, null]});

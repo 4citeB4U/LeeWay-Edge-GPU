@@ -14,7 +14,8 @@ ASSURANCE: Serialization utility only; no authority or receipt issuance.
 const fail = code => { const e = new Error(code); e.code = code; throw e; };
 
 /** Byte-compatible with Continuum sqlite-provider canonicalJson for supported JSON values. */
-export function canonicalEvidence(value, ancestors = new Set()) {
+export function canonicalEvidence(value, ancestors = new Set(), depth = 0) {
+  if (depth > 64) fail('LCE_EVIDENCE_DEPTH_INVALID');
   if (value === null) return 'null';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (typeof value === 'number') {
@@ -24,16 +25,25 @@ export function canonicalEvidence(value, ancestors = new Set()) {
   if (typeof value === 'string') return JSON.stringify(value);
   if (Array.isArray(value)) {
     if (ancestors.has(value)) fail('LCE_EVIDENCE_CYCLE_INVALID');
-    // Holes and extra properties are not part of the canonical JSON contract:
-    // `.map().join()` silently emits invalid JSON for sparse arrays ("[,1]").
+    // `index in value` accepts inherited indices; `map().join()` then drops
+    // holes and yields invalid JSON. Require true own elements only.
+    const own = Object.prototype.hasOwnProperty;
     for (let index = 0; index < value.length; index += 1) {
-      if (!(index in value)) fail('LCE_EVIDENCE_SPARSE_ARRAY_INVALID');
+      if (!own.call(value, index)) fail('LCE_EVIDENCE_SPARSE_ARRAY_INVALID');
     }
-    if (Object.keys(value).some(key => !/^(0|[1-9][0-9]*)$/.test(key))) {
+    for (const name of Object.getOwnPropertyNames(value)) {
+      if (name === 'length') continue;
+      const index = Number(name);
+      if (!Number.isSafeInteger(index) || index < 0 || index >= 4294967295 ||
+          String(index) !== name || !own.call(value, name)) {
+        fail('LCE_EVIDENCE_ARRAY_PROPERTY_INVALID');
+      }
+    }
+    if (Object.getOwnPropertySymbols(value).length > 0) {
       fail('LCE_EVIDENCE_ARRAY_PROPERTY_INVALID');
     }
     ancestors.add(value);
-    const encoded = '[' + value.map(item => canonicalEvidence(item, ancestors)).join(',') + ']';
+    const encoded = '[' + value.map(item => canonicalEvidence(item, ancestors, depth + 1)).join(',') + ']';
     ancestors.delete(value);
     return encoded;
   }
@@ -43,9 +53,18 @@ export function canonicalEvidence(value, ancestors = new Set()) {
   const proto = Object.getPrototypeOf(value);
   if (proto === Object.prototype || proto === null) {
     if (ancestors.has(value)) fail('LCE_EVIDENCE_CYCLE_INVALID');
+    for (const name of Object.getOwnPropertyNames(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, name);
+      if (!descriptor.enumerable || descriptor.get || descriptor.set) {
+        fail('LCE_EVIDENCE_OBJECT_PROPERTY_INVALID');
+      }
+    }
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      fail('LCE_EVIDENCE_OBJECT_PROPERTY_INVALID');
+    }
     ancestors.add(value);
     const encoded = '{' + Object.keys(value).sort().map(key =>
-      JSON.stringify(key) + ':' + canonicalEvidence(value[key], ancestors)).join(',') + '}';
+      JSON.stringify(key) + ':' + canonicalEvidence(value[key], ancestors, depth + 1)).join(',') + '}';
     ancestors.delete(value);
     return encoded;
   }

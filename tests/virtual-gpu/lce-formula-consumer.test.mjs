@@ -42,6 +42,33 @@ test('evaluation returns exact canonical evidence and no production claim', asyn
   assert.equal(result.productionAccepted, false);
 });
 
+test('sparse outer and inner matrices are rejected before evaluator invocation', async () => {
+  let calls = 0;
+  const guarded = createFormulaConsumer({client: {
+    health: async () => ({}),
+    evaluate: async () => { calls += 1; return canonicalResult(); }
+  }});
+  const sparseOuter = Array.from({length: 16}, () => Array.from({length: 6}, () => 1));
+  delete sparseOuter[7];
+  const sparseInner = Array.from({length: 16}, () => Array.from({length: 6}, () => 1));
+  delete sparseInner[3][2];
+  class InheritedRow extends Array {}
+  InheritedRow.prototype[0] = 1;
+  const inherited = Array.from({length: 16}, () => Array.from({length: 6}, () => 1));
+  inherited[4] = new InheritedRow(6);
+  for (const [name, bad] of [['outer', sparseOuter], ['inner', sparseInner], ['inherited', inherited]]) {
+    await assert.rejects(guarded.formulaEvaluate({...request(), input: {matrix: bad}}, provenance()),
+      /LCE_FORMULA_(ROW|MATRIX)_SPARSE/);
+  }
+  await assert.rejects(guarded.formulaEvaluate({...request(), input: {matrix: matrix().slice(0, 15)}}, provenance()),
+    /LCE_FORMULA_MATRIX_SPARSE/);
+  await assert.rejects(guarded.formulaEvaluate({...request(), input: {matrix: matrix().map(r => r.slice(0, 5))}}, provenance()),
+    /LCE_FORMULA_ROW_SPARSE/);
+  await assert.rejects(guarded.formulaEvaluate({...request(), input: {matrix: matrix().map(r => r.map(() => 70))}}, provenance()),
+    /LCE_FORMULA_MATRIX_INVALID/);
+  assert.equal(calls, 0);
+});
+
 test('replay verifies identical canonical evaluation', async () => {
   const consumer = createFormulaConsumer({client: client()});
   const first = await consumer.formulaEvaluate(request(), provenance());
@@ -58,7 +85,7 @@ test('changed result, input or provenance fails closed', async () => {
   await assert.rejects(changed.formulaReplayVerify(request(), provenance(), first),
     /LCE_FORMULA_REPLAY_MISMATCH/);
   await assert.rejects(consumer.formulaEvaluate({...request(), input: {matrix: [[1]]}}, provenance()),
-    /LCE_FORMULA_MATRIX_INVALID/);
+    /LCE_FORMULA_MATRIX_SPARSE/);
   await assert.rejects(consumer.formulaEvaluate(request(), {source: 'x'}),
     /LCE_FORMULA_PROVENANCE_REQUIRED/);
 });

@@ -15,14 +15,32 @@ const fail = code => { const e = new Error(code); e.code = code; throw e; };
 export const FORMULA_ID = 'LEEWAY-FORMULA-v1.0';
 export const SUPPORTED_ADAPTERS = Object.freeze(['raw-base64-v1', 'runtime-state-v1']);
 
+function validateOwnArray(value, expectedLength, sparseCode, propertyCode) {
+  const own = Object.prototype.hasOwnProperty;
+  if (!Array.isArray(value) || value.length !== expectedLength) fail(sparseCode);
+  for (let index = 0; index < value.length; index += 1) {
+    if (!own.call(value, index)) fail(sparseCode);
+  }
+  for (const name of Object.getOwnPropertyNames(value)) {
+    if (name === 'length') continue;
+    const index = Number(name);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 4294967295 ||
+        String(index) !== name) {
+      fail(propertyCode);
+    }
+  }
+  if (Object.getOwnPropertySymbols(value).length > 0) fail(propertyCode);
+  return true;
+}
+
 function validateRequest(request) {
   if (!request || typeof request !== 'object' || !request.input) fail('LCE_FORMULA_INPUT_REQUIRED');
   if (!SUPPORTED_ADAPTERS.includes(request.adapterId)) fail('LCE_FORMULA_ADAPTER_UNSUPPORTED');
   const matrix = request.input.matrix;
-  if (!Array.isArray(matrix) || matrix.length !== 16 ||
-      !matrix.every(row => Array.isArray(row) && row.length === 6 &&
-        row.every(v => Number.isInteger(v) && v >= 0 && v <= 69))) {
-    fail('LCE_FORMULA_MATRIX_INVALID');
+  validateOwnArray(matrix, 16, 'LCE_FORMULA_MATRIX_SPARSE', 'LCE_FORMULA_MATRIX_PROPERTY_INVALID');
+  for (const row of matrix) {
+    validateOwnArray(row, 6, 'LCE_FORMULA_ROW_SPARSE', 'LCE_FORMULA_MATRIX_PROPERTY_INVALID');
+    if (!row.every(v => Number.isInteger(v) && v >= 0 && v <= 69)) fail('LCE_FORMULA_MATRIX_INVALID');
   }
   for (const key of ['caller', 'traceId']) {
     if (request[key] !== undefined && typeof request[key] !== 'string') fail(`LCE_FORMULA_${key}_INVALID`);
