@@ -1,13 +1,13 @@
 /*
 LEEWAY HEADER — DO NOT REMOVE
 REGION: LEEWAY.MINING.DIVISION.P100
-TAG: LEEWAY.MINING.P100.CONTRACT.V1
-WHAT: Define the five-miner 100 PH/s commercial target and its economic admission gate.
-WHY: Keep a commercial target distinct from measured or authorized mining capacity.
+TAG: LEEWAY.MINING.P100.CONTRACT.V2_ELASTIC
+WHAT: Define configurable worker objectives and their resource-governed economic admission gate.
+WHY: Preserve the P100 research target without imposing an arbitrary worker-count ceiling.
 WHO: Creator-authorized LeeWay Mining Division contributors.
 WHERE: mining/p100-contract.mjs
-WHEN: 2026-12-01.
-HOW: Immutable target inventory, bounded economics and fail-closed evidence checks.
+WHEN: 2026-12-01; 2026-12-13 elastic admission repair.
+HOW: Immutable defaults, lazy objective generation, resource-bound admission, fail-closed evidence checks.
 LICENSE: MIT
 */
 
@@ -20,6 +20,8 @@ export const P100_TARGET = Object.freeze({
   conventionalMiningHardwareProcurementAllowed: false,
   targetPetahashesPerSecond: 100,
   schedule: '24/7/365',
+  workerCountPolicy: 'ELASTIC_RESOURCE_GOVERNED',
+  architecturalWorkerCeiling: null,
   miners: Object.freeze(Array.from({length: 5}, (_, index) => Object.freeze({
     minerId: `LEEWAY-MINER-${String(index + 1).padStart(3, '0')}`,
     targetPetahashesPerSecond: 20
@@ -29,6 +31,50 @@ export const P100_TARGET = Object.freeze({
 const finite = (value, minimum = 0) => Number.isFinite(value) && value >= minimum;
 const evidenceId = value => typeof value === 'string' &&
   /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(value);
+
+/**
+ * Resolve a worker request against actually available capacity.
+ * There is no fixed count ceiling; the only bound is admitted capacity.
+ */
+export function resolveWorkerRequest({
+  workerCount = 5,
+  availableCapacity = Infinity,
+  targetPetahashesPerSecond = P100_TARGET.targetPetahashesPerSecond,
+  idPrefix = 'LEEWAY-MINER'
+} = {}) {
+  if (!Number.isSafeInteger(workerCount) || workerCount < 1) {
+    throw new Error('P100_WORKER_COUNT_INVALID');
+  }
+  if (!finite(targetPetahashesPerSecond) || targetPetahashesPerSecond === 0) {
+    throw new Error('P100_TARGET_HASHRATE_INVALID');
+  }
+  if (availableCapacity !== Infinity &&
+      (!Number.isSafeInteger(availableCapacity) || availableCapacity < 1)) {
+    throw new Error('P100_AVAILABLE_CAPACITY_INVALID');
+  }
+  const admittedWorkerCount = Math.min(workerCount, availableCapacity);
+  return Object.freeze({
+    requestedWorkerCount: workerCount,
+    admittedWorkerCount,
+    availableCapacity,
+    resourceLimited: admittedWorkerCount < workerCount,
+    targetPetahashesPerSecond,
+    perWorkerTargetPetahashesPerSecond: targetPetahashesPerSecond / admittedWorkerCount,
+    idPrefix
+  });
+}
+
+/** Build an objective inventory for any admitted worker count. */
+export function buildWorkerTargets(options = {}) {
+  const plan = resolveWorkerRequest(options);
+  return Object.freeze(Array.from(
+    {length: plan.admittedWorkerCount},
+    (_, index) => Object.freeze({
+      minerId: `${plan.idPrefix}-${String(index + 1).padStart(3, '0')}`,
+      targetPetahashesPerSecond: plan.perWorkerTargetPetahashesPerSecond
+    })
+  ));
+}
 
 export function calculateP100Economics({
   hashpriceUsdPerPetahashDay,
@@ -90,11 +136,14 @@ export function calculateP100Economics({
   });
 }
 
-export function assessP100Admission({measurements, authority, economics} = {}) {
+/** Generic admission gate for any worker objective inventory. */
+export function assessWorkerAdmission({targets, measurements, authority, economics} = {}) {
   const blockers = [];
+  const objective = Object.freeze(targets ?? []);
+  if (objective.length === 0) blockers.push('P100_WORKER_OBJECTIVE_EMPTY');
   const byMiner = new Map((measurements ?? []).map(item => [item?.minerId, item]));
 
-  for (const target of P100_TARGET.miners) {
+  for (const target of objective) {
     const measured = byMiner.get(target.minerId);
     if (!measured) {
       blockers.push(`P100_MEASUREMENT_MISSING:${target.minerId}`);
@@ -128,6 +177,12 @@ export function assessP100Admission({measurements, authority, economics} = {}) {
     status: blockers.length === 0
       ? 'READY_FOR_INDEPENDENT_PRODUCTION_REVIEW'
       : 'P100_ADMISSION_BLOCKED',
+    workerCount: objective.length,
     blockers: Object.freeze(blockers)
   });
+}
+
+/** Backward-compatible P100 gate using the immutable five-worker research objective. */
+export function assessP100Admission(options = {}) {
+  return assessWorkerAdmission({targets: P100_TARGET.miners, ...options});
 }

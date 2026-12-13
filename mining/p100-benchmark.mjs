@@ -1,20 +1,20 @@
 /*
 LEEWAY HEADER — DO NOT REMOVE
 REGION: LEEWAY.MINING.DIVISION.QUALIFICATION
-TAG: LEEWAY.MINING.P100.BENCHMARK.V1
-WHAT: Measure a bounded five-worker SHA-256d reference baseline.
-WHY: Replace throughput speculation with actual host observations.
+TAG: LEEWAY.MINING.P100.BENCHMARK.V2_ELASTIC
+WHAT: Measure a resource-governed SHA-256d reference baseline for any worker count.
+WHY: Replace throughput speculation with actual host observations at elastic scale.
 WHO: Creator-authorized LeeWay Mining Division contributors.
 WHERE: mining/p100-benchmark.mjs
-WHEN: 2026-12-01.
-HOW: Five isolated worker threads; no pool, network, wallet or production grant.
+WHEN: 2026-12-01; 2026-12-13 elastic admission repair.
+HOW: Resource-bounded worker threads, measured hashes only, no multiplier, no pool or grant.
 LICENSE: MIT
 */
 
 import os from 'node:os';
 import {Worker} from 'node:worker_threads';
 import {createHash} from 'node:crypto';
-import {P100_TARGET} from './p100-contract.mjs';
+import {P100_TARGET, resolveWorkerRequest, buildWorkerTargets} from './p100-contract.mjs';
 import {headerWithNonce, sha256d} from './sha256d.mjs';
 
 const GENESIS_HEADER =
@@ -33,14 +33,30 @@ const runWorker = ({minerId, iterations, startNonce}) => new Promise((resolve, r
   });
 });
 
-export async function runP100ReferenceBenchmark({iterationsPerMiner = 10_000} = {}) {
+export async function runP100ReferenceBenchmark({
+  iterationsPerMiner = 10_000,
+  workerCount,
+  resourceCapacity = os.availableParallelism?.() ?? os.cpus().length,
+  miners
+} = {}) {
   if (!Number.isSafeInteger(iterationsPerMiner) ||
       iterationsPerMiner < 1 || iterationsPerMiner > 1_000_000) {
     throw new Error('P100_ITERATION_LIMIT_INVALID');
   }
 
+  const plan = workerCount === undefined
+    ? null
+    : resolveWorkerRequest({workerCount, availableCapacity: resourceCapacity});
+  const targets = miners ?? (plan
+    ? buildWorkerTargets({
+        workerCount,
+        availableCapacity: resourceCapacity,
+        targetPetahashesPerSecond: P100_TARGET.targetPetahashesPerSecond
+      })
+    : P100_TARGET.miners);
+
   const campaignStarted = process.hrtime.bigint();
-  const workers = await Promise.all(P100_TARGET.miners.map((miner, index) => runWorker({
+  const workers = await Promise.all(targets.map((miner, index) => runWorker({
     minerId: miner.minerId,
     iterations: iterationsPerMiner,
     startNonce: index * iterationsPerMiner
@@ -56,17 +72,30 @@ export async function runP100ReferenceBenchmark({iterationsPerMiner = 10_000} = 
   const totalHashes = workers.reduce((sum, item) => sum + item.hashes, 0);
   const hashesPerSecond = totalHashes / (campaignNanoseconds / 1e9);
   const evidencePayload = JSON.stringify({
-    schema: 'leeway.mining.p100.reference-benchmark.v1',
+    schema: 'leeway.mining.p100.reference-benchmark.v2',
+    requestedWorkerCount: plan?.requestedWorkerCount ?? targets.length,
+    admittedWorkerCount: targets.length,
+    resourceCapacity,
     totalHashes,
     campaignNanoseconds,
     workers
   });
 
   return Object.freeze({
-    schema: 'leeway.mining.p100.reference-benchmark.v1',
+    schema: 'leeway.mining.p100.reference-benchmark.v2',
     scope: 'LOCAL_CPU_REFERENCE_NOT_MINING_CAPACITY',
     algorithm: 'SHA-256d',
     targetPetahashesPerSecond: P100_TARGET.targetPetahashesPerSecond,
+    requestedWorkerCount: plan?.requestedWorkerCount ?? targets.length,
+    admittedWorkerCount: targets.length,
+    availableCapacity: resourceCapacity,
+    resourceLimited: plan?.resourceLimited ?? false,
+    throughputIsMeasured: true,
+    throughputMultiplierApplied: false,
+    workers: workers.map(item => Object.freeze({
+      ...item,
+      hashesPerSecond: item.hashes / (item.elapsedNanoseconds / 1e9)
+    })),
     miners: workers.map(item => Object.freeze({
       ...item,
       hashesPerSecond: item.hashes / (item.elapsedNanoseconds / 1e9)
