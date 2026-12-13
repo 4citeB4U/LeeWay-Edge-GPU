@@ -15,6 +15,7 @@ LICENSE: Existing LeeWay repository terms.
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <utility>
 
 #if defined(_WIN32)
 #define LW_EXPORT __declspec(dllexport)
@@ -40,9 +41,173 @@ uint32_t rr(uint32_t x,unsigned n){return(x>>n)|(x<<(32-n));}
 uint32_t load(const uint8_t*p){return(uint32_t(p[0])<<24)|(uint32_t(p[1])<<16)|(uint32_t(p[2])<<8)|uint32_t(p[3]);}
 void store(uint8_t*p,uint32_t x){for(unsigned i=0;i<4;++i)p[i]=static_cast<uint8_t>(x>>(24-8*i));}
 uint32_t swap(uint32_t x){return(x>>24)|((x>>8)&0xff00u)|((x<<8)&0xff0000u)|(x<<24);}
-void compress(uint32_t*s,const uint32_t*input){
- uint32_t w[16];std::memcpy(w,input,sizeof w);uint32_t a=s[0],b=s[1],c=s[2],d=s[3],e=s[4],f=s[5],g=s[6],h=s[7];
- for(unsigned i=0;i<64;++i){unsigned j=i&15u;if(i>=16){uint32_t x=w[(i-15)&15u],y=w[(i-2)&15u];w[j]+=(rr(x,7)^rr(x,18)^(x>>3))+w[(i-7)&15u]+(rr(y,17)^rr(y,19)^(y>>10));}uint32_t t1=h+(rr(e,6)^rr(e,11)^rr(e,25))+((e&f)^(~e&g))+K[i]+w[j],t2=(rr(a,2)^rr(a,13)^rr(a,22))+((a&b)^(a&c)^(b&c));h=g;g=f;f=e;e=d+t1;d=c;c=b;b=a;a=t1+t2;}s[0]+=a;s[1]+=b;s[2]+=c;s[3]+=d;s[4]+=e;s[5]+=f;s[6]+=g;s[7]+=h;
+/*
+LEEWAY HEADER — DO NOT REMOVE
+REGION: LEEWAY.LCE.NATIVE.SHA256D
+TAG: LEEWAY.SHA256D.SCHEDULE.REUSE.V1
+WHAT: Cache invariant SHA256 schedule operations.
+WHY: Reduce repeated computation per Bitcoin nonce.
+WHO: Creator-directed outside engineering candidate.
+WHERE: Original LCE native implementation.
+WHEN: Batch 04.14.
+HOW: Template specialization and invariant state reuse.
+AUTHORITY: Source candidate only.
+LICENSE: Existing repository terms preserved.
+*/
+
+struct LWState {
+    uint32_t a,b,c,d,e,f,g,h;
+};
+
+static inline uint32_t lw_sigma0(uint32_t x) {
+    return rr(x,7)^rr(x,18)^(x>>3);
+}
+
+static inline uint32_t lw_sigma1(uint32_t x) {
+    return rr(x,17)^rr(x,19)^(x>>10);
+}
+
+static inline LWState lw_initial(const uint32_t* s) {
+    return {
+        s[0],s[1],s[2],s[3],
+        s[4],s[5],s[6],s[7]
+    };
+}
+
+static inline void lw_finish(
+    uint32_t* s,const LWState& r
+) {
+    s[0]+=r.a;
+    s[1]+=r.b;
+    s[2]+=r.c;
+    s[3]+=r.d;
+    s[4]+=r.e;
+    s[5]+=r.f;
+    s[6]+=r.g;
+    s[7]+=r.h;
+}
+
+template<unsigned I, bool CachedTail=false>
+static inline void lw_round(
+    LWState& s,uint32_t* w
+) {
+    constexpr unsigned j=I&15u;
+
+    if constexpr (
+        I>=16 &&
+        !(CachedTail && (I==16 || I==17))
+    ) {
+        w[j]+=
+            lw_sigma0(w[(I-15)&15u])+
+            w[(I-7)&15u]+
+            lw_sigma1(w[(I-2)&15u]);
+    }
+
+    const uint32_t t1=
+        s.h+
+        (rr(s.e,6)^rr(s.e,11)^rr(s.e,25))+
+        ((s.e&s.f)^(~s.e&s.g))+
+        K[I]+w[j];
+
+    const uint32_t t2=
+        (rr(s.a,2)^rr(s.a,13)^rr(s.a,22))+
+        ((s.a&s.b)^(s.a&s.c)^(s.b&s.c));
+
+    s.h=s.g;
+    s.g=s.f;
+    s.f=s.e;
+    s.e=s.d+t1;
+    s.d=s.c;
+    s.c=s.b;
+    s.b=s.a;
+    s.a=t1+t2;
+}
+
+template<
+    unsigned Begin,
+    bool CachedTail,
+    size_t... J
+>
+static inline void lw_rounds(
+    LWState& s,
+    uint32_t* w,
+    std::index_sequence<J...>
+) {
+    (
+        lw_round<
+            Begin+static_cast<unsigned>(J),
+            CachedTail
+        >(s,w),
+        ...
+    );
+}
+
+void compress(
+    uint32_t* s,const uint32_t* input
+) {
+    uint32_t w[16];
+
+    std::memcpy(w,input,sizeof w);
+
+    auto r=lw_initial(s);
+
+    lw_rounds<0,false>(
+        r,w,std::make_index_sequence<64>{}
+    );
+
+    lw_finish(s,r);
+}
+
+struct LWTailPrefix {
+    LWState state;
+    uint32_t w16;
+    uint32_t w17;
+};
+
+static inline LWTailPrefix lw_prepare_tail(
+    const uint32_t* mid,
+    const uint32_t* tail
+) {
+    uint32_t w[16];
+
+    std::memcpy(w,tail,sizeof w);
+
+    auto r=lw_initial(mid);
+
+    lw_rounds<0,false>(
+        r,w,std::make_index_sequence<3>{}
+    );
+
+    const uint32_t w16=
+        w[0]+lw_sigma0(w[1])+w[9]+lw_sigma1(w[14]);
+
+    const uint32_t w17=
+        w[1]+lw_sigma0(w[2])+w[10]+lw_sigma1(w[15]);
+
+    return {r,w16,w17};
+}
+
+static inline void lw_compress_tail(
+    uint32_t* s,
+    const uint32_t* input,
+    const LWTailPrefix& prefix
+) {
+    uint32_t w[16];
+
+    std::memcpy(w,input,sizeof w);
+
+    // Rounds 0–2 were already completed.
+    // W0 and W1 can now hold W16 and W17.
+    w[0]=prefix.w16;
+    w[1]=prefix.w17;
+
+    auto r=prefix.state;
+
+    lw_rounds<3,true>(
+        r,w,std::make_index_sequence<61>{}
+    );
+
+    lw_finish(s,r);
 }
 }
 
@@ -50,6 +215,7 @@ extern "C" LW_EXPORT int leeway_sha256d_batch_v1(const uint8_t*header,size_t hea
  if(!header||!output||header_bytes!=80||count==0||count>65536u||uint64_t(start)+count>0x100000000ULL||output_bytes<size_t(count)*32u)return 1;
  const auto in=reinterpret_cast<std::uintptr_t>(header),out=reinterpret_cast<std::uintptr_t>(output);const size_t used=size_t(count)*32u;if((out>=in&&out-in<80u)||(in>out&&in-out<used))return 1;
  uint32_t mid[8],first[16],tail[16]={},second[16]={};std::memcpy(mid,IV,sizeof mid);for(unsigned i=0;i<16;++i)first[i]=load(header+4*i);compress(mid,first);for(unsigned i=0;i<3;++i)tail[i]=load(header+64+4*i);tail[4]=0x80000000u;tail[15]=640u;second[8]=0x80000000u;second[15]=256u;
- for(uint32_t i=0;i<count;++i){uint32_t state[8];std::memcpy(state,mid,sizeof state);tail[3]=swap(start+i);compress(state,tail);std::memcpy(second,state,sizeof state);std::memcpy(state,IV,sizeof state);compress(state,second);for(unsigned j=0;j<8;++j)store(output+size_t(i)*32u+4*j,state[j]);}
+ const auto prefix=lw_prepare_tail(mid,tail);
+ for(uint32_t i=0;i<count;++i){uint32_t state[8];std::memcpy(state,mid,sizeof state);tail[3]=swap(start+i);lw_compress_tail(state,tail,prefix);std::memcpy(second,state,sizeof state);std::memcpy(state,IV,sizeof state);compress(state,second);for(unsigned j=0;j<8;++j)store(output+size_t(i)*32u+4*j,state[j]);}
  return 0;
 }
