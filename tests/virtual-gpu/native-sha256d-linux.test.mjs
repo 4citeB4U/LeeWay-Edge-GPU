@@ -36,6 +36,62 @@ test('Linux native SHA256d uses bounded existing-pool allocation and reference v
     assert.equal(direct.referenceVerified, true);
     assert.equal(direct.count, 4);
     for (let i = 0; i < direct.count; i++) assert.equal(direct.digestsHex.slice(i * 64, (i + 1) * 64), sha256d(headerWithNonce(header, 7 + i)).toString('hex'));
+    // LEEWAY.P1200.REFERENCE.REGRESSION
+
+    const qualificationCases = [
+      { headerHex: header, startNonce: 0, count: 8 },
+      { headerHex: header, startNonce: 255, count: 8 },
+      { headerHex: header, startNonce: 65535, count: 8 },
+      { headerHex: header, startNonce: 0xfffffffc, count: 4 },
+      { headerHex: '01'.repeat(80), startNonce: 0, count: 16 },
+      { headerHex: 'a5'.repeat(80), startNonce: 4294967295, count: 1 }
+    ];
+
+    for (const c of qualificationCases) {
+      const result = await factory.run({
+        op: 'SHA256D_BATCH',
+        ...c
+      });
+
+      assert.equal(result.referenceVerified, true);
+      assert.equal(result.count, c.count);
+
+      assert.equal(
+        result.referenceMetrics.verifiedDigests,
+        c.count
+      );
+
+      assert.ok(
+        BigInt(result.referenceMetrics.elapsedNanoseconds) >= 0n
+      );
+
+      for (let i = 0; i < c.count; i++) {
+        const expected = sha256d(
+          headerWithNonce(c.headerHex, c.startNonce + i)
+        ).toString('hex');
+
+        assert.equal(
+          result.digestsHex.slice(i * 64, (i + 1) * 64),
+          expected
+        );
+      }
+    }
+
+    // Bitcoin genesis block known-answer test.
+
+    const genesis = await factory.run({
+      op: 'SHA256D_BATCH',
+      headerHex: header,
+      startNonce: 2083236893,
+      count: 1
+    });
+
+    assert.equal(
+      Buffer.from(genesis.digestsHex, 'hex')
+        .reverse().toString('hex'),
+      '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f'
+    );
+
     const calls = { acquire: 0, release: 0, approved: 0 };
     const pool = createCpuResourcePool({
       controller: { approve: async () => { calls.approved++; return true; } }, workerFactory: factory,
