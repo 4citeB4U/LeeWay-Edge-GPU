@@ -89,6 +89,24 @@ test('unsupported or ambiguous evidence values are rejected', () => {
   assert.throws(() => canonicalEvidenceBytes(cycle), /LCE_EVIDENCE_CYCLE_INVALID/);
 });
 
+test('sparse arrays and extra array properties fail closed (original defect)', () => {
+  const sparse = [, 1];
+  assert.throws(() => canonicalEvidenceBytes(sparse), /LCE_EVIDENCE_SPARSE_ARRAY_INVALID/);
+  const extra = [1, 2]; extra.note = 'x';
+  assert.throws(() => canonicalEvidenceBytes(extra), /LCE_EVIDENCE_ARRAY_PROPERTY_INVALID/);
+  // The original map().join() serializer produced unparseable "[,1]".
+  assert.equal(JSON.stringify(sparse.map(v => v)), '[null,1]');
+  assert.throws(() => JSON.parse('[,1]'), SyntaxError);
+});
+
+test('null placement and distinct nested evidence remain distinguishable', () => {
+  const a = canonicalEvidenceBytes({list: [null, 1]});
+  const b = canonicalEvidenceBytes({list: [1, null]});
+  assert.notEqual(a.toString('utf8'), b.toString('utf8'));
+  assert.deepEqual(JSON.parse(canonicalEvidenceBytes({outer: {nested: [null, {a: []}]}})),
+    {outer: {nested: [null, {a: []}]}});
+});
+
 test('store and readback preserve exact canonical bytes and correlated receipt', async () => {
   const evidence = {outer: {nested: 'kept', list: [{a: 1}, [null, 2]]}, top: 'x'};
   const binding = makeBinding(makeProvider());

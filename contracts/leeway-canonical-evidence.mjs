@@ -24,6 +24,14 @@ export function canonicalEvidence(value, ancestors = new Set()) {
   if (typeof value === 'string') return JSON.stringify(value);
   if (Array.isArray(value)) {
     if (ancestors.has(value)) fail('LCE_EVIDENCE_CYCLE_INVALID');
+    // Holes and extra properties are not part of the canonical JSON contract:
+    // `.map().join()` silently emits invalid JSON for sparse arrays ("[,1]").
+    for (let index = 0; index < value.length; index += 1) {
+      if (!(index in value)) fail('LCE_EVIDENCE_SPARSE_ARRAY_INVALID');
+    }
+    if (Object.keys(value).some(key => !/^(0|[1-9][0-9]*)$/.test(key))) {
+      fail('LCE_EVIDENCE_ARRAY_PROPERTY_INVALID');
+    }
     ancestors.add(value);
     const encoded = '[' + value.map(item => canonicalEvidence(item, ancestors)).join(',') + ']';
     ancestors.delete(value);
