@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
-import { headerWithNonce, sha256d } from '../../mining/sha256d.mjs';
+import { createHash } from 'node:crypto';
 
 const execute = promisify(execFile);
 const MAX_BATCH = 4096;
@@ -42,8 +42,27 @@ async function executeBatch(task) {
       !/^[a-f0-9]+$/.test(native.digestsHex)) {
     throw Object.assign(new Error('SHA256D_NATIVE_RESPONSE_INVALID'), { code: 'SHA256D_NATIVE_RESPONSE_INVALID' });
   }
+  // LEEWAY.P1200.REFERENCE.PREFIX.REUSE
+  // Complete digest verification remains mandatory.
+
+  const referenceStartedNs = process.hrtime.bigint();
+  const headerBytes = Buffer.from(header, 'hex');
+
+  const prefix = createHash('sha256')
+    .update(headerBytes.subarray(0, 76));
+
+  const nonceBytes = Buffer.alloc(4);
+
   for (let index = 0; index < count; index++) {
-    const expected = sha256d(headerWithNonce(header, startNonce + index)).toString('hex');
+    nonceBytes.writeUInt32LE(startNonce + index, 0);
+
+    const firstDigest = prefix.copy()
+      .update(nonceBytes)
+      .digest();
+
+    const expected = createHash('sha256')
+      .update(firstDigest)
+      .digest('hex');
     if (native.digestsHex.slice(index * 64, (index + 1) * 64) !== expected) {
       throw Object.assign(new Error('SHA256D_NATIVE_REFERENCE_MISMATCH'), { code: 'SHA256D_NATIVE_REFERENCE_MISMATCH' });
     }
@@ -52,6 +71,14 @@ async function executeBatch(task) {
     schema: 'leeway.lce.sha256d.native-batch.v1',
     startNonce, count, digestsHex: native.digestsHex,
     nativeBinary: path.basename(binary), referenceVerified: true,
+    referenceMetrics: Object.freeze({
+      verifiedDigests: count,
+      elapsedNanoseconds: (
+        process.hrtime.bigint() - referenceStartedNs
+      ).toString(),
+      method: 'SHA256_PREFIX_STATE_REUSE',
+      independentlyQualified: false
+    }),
     externalGpuProvider: false
   });
 }
