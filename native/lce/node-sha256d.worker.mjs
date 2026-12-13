@@ -20,6 +20,7 @@ const safeUint32 = value => Number.isSafeInteger(value) && value >= 0 && value <
 const fail = (code, error = code) => ({ kind: 'result', value: { error, code } });
 
 async function executeBatch(task) {
+  const batchStartedNs = process.hrtime.bigint();
   const { headerHex: header, startNonce, count } = task ?? {};
   if (!headerHex(header) || !safeUint32(startNonce) || !Number.isSafeInteger(count) ||
       count < 1 || count > MAX_BATCH || startNonce + count > 0x100000000) {
@@ -30,11 +31,13 @@ async function executeBatch(task) {
     throw Object.assign(new Error('SHA256D_NATIVE_BINARY_UNBOUND'), { code: 'SHA256D_NATIVE_BINARY_UNBOUND' });
   }
   await access(binary);
+  const nativeStartedNs = process.hrtime.bigint();
   const { stdout } = await execute(binary, [header, String(startNonce), String(count)], {
     timeout: 30000,
     maxBuffer: count * 64 + 1024,
     windowsHide: true
   });
+  const nativeEndedNs = process.hrtime.bigint();
   let native;
   try { native = JSON.parse(stdout); } catch { throw Object.assign(new Error('SHA256D_NATIVE_RESPONSE_INVALID'), { code: 'SHA256D_NATIVE_RESPONSE_INVALID' }); }
   if (native?.startNonce !== startNonce || native?.count !== count ||
@@ -78,6 +81,25 @@ async function executeBatch(task) {
       ).toString(),
       method: 'SHA256_PREFIX_STATE_REUSE',
       independentlyQualified: false
+    }),
+    performanceMetrics: Object.freeze({
+      schema: 'leeway.lce.measured-batch.v1',
+
+      completedUniqueEvaluations: String(count),
+
+      nativeInvocationElapsedNs: (
+        nativeEndedNs - nativeStartedNs
+      ).toString(),
+
+      verifiedBatchElapsedNs: (
+        process.hrtime.bigint() - batchStartedNs
+      ).toString(),
+
+      measurementScope: 'BOUNDED_VERIFIED_BATCH',
+
+      physicalGpuUsed: false,
+
+      independentVeritasVerified: false
     }),
     externalGpuProvider: false
   });
