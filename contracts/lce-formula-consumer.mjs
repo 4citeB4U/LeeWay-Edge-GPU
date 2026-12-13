@@ -55,8 +55,10 @@ export function createFormulaConsumer({client, traceId} = {}) {
       fail('LCE_FORMULA_PROVENANCE_REQUIRED');
     }
     const diagnostic = await client.health();
-    const result = validateResult(await client.evaluate({...request, traceId: request.traceId ?? traceId},
-      provenance), request);
+    const response = await client.evaluate({...request, traceId: request.traceId ?? traceId}, provenance);
+    // The canonical portable client wraps authoritative evidence under `result`.
+    const evidence = response?.result && typeof response.result === 'object' ? response.result : response;
+    const result = validateResult(evidence, request);
     return Object.freeze({status: 'FORMULA_EVALUATED', formulaId: FORMULA_ID,
       adapterId: request.adapterId, traceId: result.traceId ?? request.traceId ?? traceId,
       inputHash: result.inputHash, resultHash: result.resultHash,
