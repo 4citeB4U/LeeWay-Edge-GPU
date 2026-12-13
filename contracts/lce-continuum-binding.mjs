@@ -12,6 +12,7 @@ LICENSE: MIT
 ASSURANCE: Binding implementation; live operation requires the genuine owner-bound provider.
 */
 import {createHash} from 'node:crypto';
+import {canonicalEvidenceBytes} from './leeway-canonical-evidence.mjs';
 
 const fail = code => { const e = new Error(code); e.code = code; throw e; };
 const HEX = /^[a-f0-9]{64}$/;
@@ -31,7 +32,7 @@ export function createLceContinuumBinding({provider, context, viewId} = {}) {
     }
     if (!HEX.test(resultSha256 ?? '')) fail('LCE_CONTINUUM_RESULT_PIN_INVALID');
     if (!evidence || typeof evidence !== 'object') fail('LCE_CONTINUUM_EVIDENCE_INVALID');
-    const bytes = Buffer.from(JSON.stringify(evidence, Object.keys(evidence).sort()), 'utf8');
+    const bytes = canonicalEvidenceBytes(evidence);
     const contentSha256 = sha(bytes);
     if (contentSha256 !== resultSha256) fail('LCE_CONTINUUM_CONTENT_PIN_MISMATCH');
     const written = await provider.ingestInteraction({

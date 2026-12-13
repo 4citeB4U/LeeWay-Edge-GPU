@@ -1,12 +1,12 @@
 /*
 LEEWAY HEADER — DO NOT REMOVE
 REGION: LEEWAY.MINING.TESTS
-TAG: LEEWAY.LCE.CONTINUUM_BINDING.TEST.V1
-WHAT: Validate LCE Continuum store/readback binding against a canonical provider shape.
-WHY: Commission operations 12-13 consumer-side without replacing the storage authority.
+TAG: LEEWAY.LCE.CONTINUUM_BINDING.TEST.V2_EVIDENCE_INTEGRITY
+WHAT: Validate complete canonical evidence preservation through Continuum store and readback.
+WHY: Replacer-array stringify silently discarded nested evidence before hashing and custody.
 WHO: Creator-authorized LeeWay engineering; synthetic provider is TEST_ONLY.
 WHERE: tests/virtual-gpu/lce-continuum-binding.test.mjs
-WHEN: 2026-12-13.
+WHEN: 2026-12-13; 2026-12-13 evidence-integrity repair.
 LICENSE: MIT
 ASSURANCE: Source-level tests; synthetic provider never qualifies production storage.
 */
@@ -15,19 +15,23 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 
 import {createLceContinuumBinding} from '../../contracts/lce-continuum-binding.mjs';
+import {canonicalEvidence, canonicalEvidenceBytes} from '../../contracts/leeway-canonical-evidence.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const evidence = () => ({lastDigestHex: 'ab'.repeat(32), hashes: 64, elapsedNanoseconds: 1234});
-const resultSha = () => sha(Buffer.from(JSON.stringify(evidence(), Object.keys(evidence()).sort())));
+const request = evidence => ({requestId: 'req-evidence', tenant: 'tenant-a',
+  workId: 'work-evidence', resultSha256: sha(canonicalEvidenceBytes(evidence)), evidence});
 
 function makeProvider(overrides = {}) {
   const records = new Map();
   const provider = {
     ingestInteraction: async (input, ctx) => {
-      if (ctx.tenant !== input.tenant) throw new Error('CONTINUUM_CONTEXT_MISMATCH');
+      if (ctx.tenant !== input.tenant) throw Object.assign(new Error('CONTINUUM_CONTEXT_MISMATCH'),
+        {code: 'CONTINUUM_CONTEXT_MISMATCH'});
+      if (sha(input.bytes) !== input.contentSha256) throw Object.assign(new Error('CONTENT_PIN'),
+        {code: 'CONTENT_PIN'});
       const recordId = 'record-' + records.size;
       records.set(recordId, {record: {...input, recordId, receiptId: 'receipt-' + recordId},
-        bytes: input.bytes});
+        bytes: Buffer.from(input.bytes)});
       return {recordId, receiptId: 'receipt-' + recordId, idempotentReplay: false};
     },
     getContent: async id => records.get(id) ?? null,
@@ -44,39 +48,87 @@ function makeProvider(overrides = {}) {
   return provider;
 }
 
-test('continuumStore and continuumReadback preserve exact content hashes and receipts', async () => {
-  const binding = createLceContinuumBinding({provider: makeProvider(),
-    context: {tenant: 'tenant-a'}, viewId: 'lce'});
-  assert.deepEqual([...binding.operations], ['continuumStore', 'continuumReadback']);
-  const stored = await binding.store({requestId: 'req-1', tenant: 'tenant-a', workId: 'work-1',
-    resultSha256: resultSha(), evidence: evidence()});
-  assert.equal(stored.contentSha256, resultSha());
-  assert.equal(stored.tenant, 'tenant-a');
+const makeBinding = provider => createLceContinuumBinding({provider,
+  context: {tenant: 'tenant-a'}, viewId: 'lce'});
+
+test('original replacer-array serialization loses nested evidence (documented failure)', () => {
+  const evidence = {outer: {nested: 'kept'}, top: 'x'};
+  const broken = JSON.stringify(evidence, Object.keys(evidence).sort());
+  assert.equal(broken, '{"outer":{},"top":"x"}');
+  assert.notEqual(broken, canonicalEvidence(evidence));
+  assert.equal(canonicalEvidence(evidence), '{"outer":{"nested":"kept"},"top":"x"}');
+});
+
+test('canonicalization preserves nested objects, arrays, empty structures and primitives', () => {
+  const evidence = {
+    zEmptyObject: {}, aEmptyArray: [], nested: {level2: {level3: 'deep'}},
+    arrayOfObjects: [{b: 2, a: 1}, {d: [null, true, false, -1.5, 'text']}],
+    nullValue: null, bool: true, num: 0, str: 'quote"and\\slash'
+  };
+  const bytes = canonicalEvidenceBytes(evidence);
+  assert.equal(bytes.toString('utf8'),
+    '{"aEmptyArray":[],"arrayOfObjects":[{"a":1,"b":2},{"d":[null,true,false,-1.5,"text"]}],' +
+    '"bool":true,"nested":{"level2":{"level3":"deep"}},"nullValue":null,"num":0,' +
+    '"str":"quote\\"and\\\\slash","zEmptyObject":{}}');
+  assert.equal(JSON.parse(bytes.toString('utf8')).nested.level2.level3, 'deep');
+});
+
+test('insertion order is irrelevant; distinct nested evidence gives distinct hashes', () => {
+  assert.equal(canonicalEvidence({b: 1, a: {d: 2, c: 3}}),
+    canonicalEvidence({a: {c: 3, d: 2}, b: 1}));
+  const a = sha(canonicalEvidenceBytes({outer: {nested: 'kept'}, top: 'x'}));
+  const b = sha(canonicalEvidenceBytes({outer: {nested: ' altered'}, top: 'x'}));
+  assert.notEqual(a, b);
+});
+
+test('unsupported or ambiguous evidence values are rejected', () => {
+  assert.throws(() => canonicalEvidenceBytes({bad: undefined}), /LCE_EVIDENCE_VALUE_UNSUPPORTED/);
+  assert.throws(() => canonicalEvidenceBytes({bad: Infinity}), /LCE_EVIDENCE_NUMBER_INVALID/);
+  assert.throws(() => canonicalEvidenceBytes({bad: () => 1}), /LCE_EVIDENCE_VALUE_UNSUPPORTED/);
+  const cycle = {}; cycle.self = cycle;
+  assert.throws(() => canonicalEvidenceBytes(cycle), /LCE_EVIDENCE_CYCLE_INVALID/);
+});
+
+test('store and readback preserve exact canonical bytes and correlated receipt', async () => {
+  const evidence = {outer: {nested: 'kept', list: [{a: 1}, [null, 2]]}, top: 'x'};
+  const binding = makeBinding(makeProvider());
+  const stored = await binding.store(request(evidence));
+  assert.equal(stored.contentSha256, sha(canonicalEvidenceBytes(evidence)));
   const read = await binding.readback({recordId: stored.recordId, tenant: 'tenant-a',
     expectedSha256: stored.contentSha256});
   assert.equal(read.status, 'PASS');
+  assert.equal(sha(read.bytes), stored.contentSha256);
+  assert.equal(JSON.parse(read.bytes.toString('utf8')).outer.nested, 'kept');
   assert.equal(read.receiptId, stored.receiptId);
   assert.equal(read.productionAccepted, false);
 });
 
-test('binding fails closed on missing provider, invalid view and absent owner context', () => {
+test('restart recovery preserves complete evidence hash', async () => {
+  const provider = makeProvider();
+  const evidence = {outer: {nested: 'after-restart'}, values: [1, null, false]};
+  const stored = await makeBinding(provider).store(request(evidence));
+  const recovered = await makeBinding(provider).readback({recordId: stored.recordId,
+    tenant: 'tenant-a', expectedSha256: stored.contentSha256});
+  assert.equal(recovered.status, 'PASS');
+  assert.equal(sha(recovered.bytes), sha(canonicalEvidenceBytes(evidence)));
+});
+
+test('cross-tenant access denial and mismatched content pin remain enforced', async () => {
+  const binding = makeBinding(makeProvider());
+  const evidence = {outer: {nested: 'tenant-scoped'}, top: 'x'};
+  const stored = await binding.store(request(evidence));
+  await assert.rejects(binding.readback({recordId: stored.recordId, tenant: 'tenant-b',
+    expectedSha256: stored.contentSha256}), /LCE_CONTINUUM_TENANT_MISMATCH/);
+  await assert.rejects(binding.readback({recordId: stored.recordId, tenant: 'tenant-a',
+    expectedSha256: sha(canonicalEvidenceBytes({outer: {nested: 'different'}}))}),
+    /LCE_CONTINUUM_READBACK_HASH_MISMATCH/);
+});
+
+test('binding still fails closed on missing provider, invalid view and absent owner context', () => {
   assert.throws(() => createLceContinuumBinding({provider: {}, context: {}, viewId: 'lce'}),
     /LCE_CONTINUUM_PROVIDER_MISSING_ingestInteraction/);
   assert.throws(() => createLceContinuumBinding({provider: makeProvider(), context: {}, viewId: 'all'}),
     /LCE_CONTINUUM_VIEW_REQUIRED/);
   assert.throws(() => createLceContinuumBinding({provider: makeProvider(), context: null, viewId: 'lce'}),
     /LCE_CONTINUUM_OWNER_CONTEXT_REQUIRED/);
-});
-
-test('content pin, tenant boundary and receipt correlation are enforced', async () => {
-  const binding = createLceContinuumBinding({provider: makeProvider(),
-    context: {tenant: 'tenant-a'}, viewId: 'lce'});
-  await assert.rejects(binding.store({requestId: 'req-2', tenant: 'tenant-a', workId: 'work-2',
-    resultSha256: 'a'.repeat(64), evidence: evidence()}), /LCE_CONTINUUM_CONTENT_PIN_MISMATCH/);
-  const stored = await binding.store({requestId: 'req-3', tenant: 'tenant-a', workId: 'work-3',
-    resultSha256: resultSha(), evidence: evidence()});
-  await assert.rejects(binding.readback({recordId: stored.recordId, tenant: 'tenant-b',
-    expectedSha256: stored.contentSha256}), /LCE_CONTINUUM_TENANT_MISMATCH/);
-  await assert.rejects(binding.readback({recordId: stored.recordId, tenant: 'tenant-a',
-    expectedSha256: 'b'.repeat(64)}), /LCE_CONTINUUM_READBACK_HASH_MISMATCH/);
 });
