@@ -45,15 +45,20 @@ const evidence = {requestId: 'req-int', workId: 'work-int-1', tenantId: 'tenant-
 const continuum = status => ({status: async () => status,
   readback: async () => ({status: 'PASS', ...evidence})});
 const adapter = () => {
-  const work = {requestId: 'req-int-1', workId: 'work-int-1', tenantId: 'tenant-a'};
-  const receipt = {status: 'PASS', ...work, receiptId: 'ra-int', evidenceSha256: 'a'.repeat(64)};
+  const ledger = REQUIRED_HOST_OPERATIONS.flatMap(operation =>
+    operation === 'veritasVerify'
+      ? [0, 1].map(i => ({operation, requestId: 'req-int-1', replySha256: 'a'.repeat(64),
+        elapsedNanoseconds: 1 + i, providerOrigin: 'TEST_ONLY'}))
+      : [{operation, requestId: 'req-int-1', replySha256: 'a'.repeat(64),
+        elapsedNanoseconds: 1, providerOrigin: 'TEST_ONLY'}]);
   return {capability: 'leeway.gpu.software.compute', instanceId: 'LCE-TEST-001',
     operations: REQUIRED_HOST_OPERATIONS,
     execute: async () => ({status: 'FULL_CHAIN_CONSUMER_CHECKS_PASS', productionAccepted: false,
-      resultSha256: 'a'.repeat(64), tenantId: 'tenant-a', receiptId: 'ra-int',
-      veritasPre: {...work, status: 'PASS', verdict: 'PASS', phase: 'PRE'},
-      veritasPost: {...work, status: 'PASS', verdict: 'PASS', phase: 'POST'},
-      receiptAppend: receipt, receiptReadback: receipt})};
+      independentProductionCertificate: false, requestId: 'req-int-1',
+      inputSha256: 'b'.repeat(64), resultSha256: 'a'.repeat(64),
+      continuumRecordId: 'continuum-int', receiptId: 'ra-int', learningEventId: 'learning-int',
+      backend: 'LEEWAY_SOFTWARE_HOST_CPU', externalGpuProvider: false}),
+    callLedger: () => ledger.map(entry => ({...entry}))};
 };
 const handlerDeps = () => ({adapter: adapter(),
   supervisor: {register: async d => ({status: 'PASS', handlerId: d.handlerId}),

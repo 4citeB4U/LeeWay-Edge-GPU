@@ -1,19 +1,18 @@
 /*
 LEEWAY HEADER — DO NOT REMOVE
 REGION: LEEWAY.COMPUTATIONAL_ENGINE.QUALIFICATION_HANDLER
-TAG: LEEWAY.LCE.QUALIFICATION_HANDLER.V1
-WHAT: Governed LCE qualification handler for Runtime Supervisor and Persistent Workplane.
-WHY: Make worker dispatch authenticated, fenced, leased, replay-safe and recoverable.
+TAG: LEEWAY.LCE.QUALIFICATION_HANDLER.V2_REAL_ADAPTER
+WHAT: Governed LCE qualification handler bound to the real canonical adapter result and call ledger.
+WHY: Align worker evidence with the authority operations actually executed; no substitute result schema.
 WHO: Creator-authorized LeeWay engineering; Supervisor/Workplane owners retain authority.
 WHERE: contracts/lce-qualification-handler.mjs
-WHEN: 2026-12-13.
-HOW: Explicit host interfaces, fail-closed registration, idempotency keys and monotonic fencing.
+WHEN: 2026-12-14.
+HOW: Strict chain-result verification, exact invocation counts, pre-async reservation, cancellation rechecks.
 LICENSE: MIT
 ASSURANCE: Contract implementation; production registration requires owner authorization.
 */
 import {createHash} from 'node:crypto';
-import {verifyVeritasEvidence, verifyReceiptCustody, verifyLearningAdmission,
-  recoveryDecision} from './lce-execution-lifecycle.mjs';
+import {recoveryDecision} from './lce-execution-lifecycle.mjs';
 
 export const WORK_ORDER_SCHEMA = 'leeway.lce.work-order.v1';
 export const HANDLER_ID = 'leeway.lce.qualification.v1';
@@ -21,6 +20,9 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const HEX = /^[a-f0-9]{64}$/;
 const fail = code => { const e = new Error(code); e.code = code; throw e; };
 const sha = value => createHash('sha256').update(value).digest('hex');
+const CHAIN_RESULT_STATUS = 'FULL_CHAIN_CONSUMER_CHECKS_PASS';
+// veritasVerify is legitimately invoked once for PRE and once for POST.
+const EXPECTED_COUNTS = Object.freeze({veritasVerify: 2});
 
 const SUPERVISOR_OPS = ['register', 'authorize', 'checkpoint'];
 const WORKPLANE_OPS = ['submit', 'readback', 'cancel'];
@@ -56,6 +58,47 @@ function validateWorkOrder(order) {
   return order;
 }
 
+/**
+ * Verify the REAL governed-software-compute result. No fabricated evidence field
+ * is accepted: the 17 authority operations are proven by the adapter call ledger.
+ */
+function verifyChainResult(result, order, adapter) {
+  if (!result || typeof result !== 'object' || result.status !== CHAIN_RESULT_STATUS ||
+      result.requestId !== order.requestId || !HEX.test(result.resultSha256 ?? '') ||
+      result.productionAccepted !== false ||
+      result.independentProductionCertificate !== false ||
+      result.externalGpuProvider !== false) {
+    fail('LCE_WORKER_CHAIN_RESULT_INVALID');
+  }
+  if (!ID.test(result.receiptId ?? '') || !ID.test(result.learningEventId ?? '') ||
+      !ID.test(result.continuumRecordId ?? '')) {
+    fail('LCE_WORKER_CHAIN_EVIDENCE_ID_INVALID');
+  }
+  if (typeof adapter.callLedger !== 'function') fail('LCE_WORKER_CALL_LEDGER_UNAVAILABLE');
+  const ledger = adapter.callLedger();
+  if (!Array.isArray(ledger)) fail('LCE_WORKER_CALL_LEDGER_INVALID');
+  const forRequest = ledger.filter(entry => entry && entry.requestId === order.requestId);
+  const counts = new Map();
+  for (const entry of forRequest) {
+    if (!HEX.test(entry.replySha256 ?? '')) fail('LCE_WORKER_CHAIN_REPLY_HASH_INVALID');
+    counts.set(entry.operation, (counts.get(entry.operation) ?? 0) + 1);
+  }
+  for (const operation of adapter.operations) {
+    if (counts.get(operation) !== (EXPECTED_COUNTS[operation] ?? 1)) {
+      fail(`LCE_WORKER_CHAIN_INVOCATION_INVALID_${operation}`);
+    }
+  }
+  return Object.freeze({
+    status: 'CHAIN_ATTESTED', workId: order.workId, requestId: order.requestId,
+    resultSha256: result.resultSha256, inputSha256: result.inputSha256,
+    continuumRecordId: result.continuumRecordId, receiptId: result.receiptId,
+    learningEventId: result.learningEventId, backend: result.backend,
+    externalGpuProvider: result.externalGpuProvider,
+    operations: Object.freeze([...adapter.operations]),
+    invocationLedger: Object.freeze(forRequest.map(entry => ({...entry})))
+  });
+}
+
 export function createLceQualificationHandler({adapter, supervisor, workplane, resourceGovernor} = {}) {
   if (!adapter || typeof adapter.execute !== 'function' ||
       !Array.isArray(adapter.operations) || adapter.operations.length !== 17) {
@@ -65,6 +108,7 @@ export function createLceQualificationHandler({adapter, supervisor, workplane, r
   const plane = bindHost('WORKPLANE', workplane, WORKPLANE_OPS);
   const gov = bindHost('GOVERNOR', resourceGovernor, GOVERNOR_OPS);
   const seen = new Set();
+  const inFlight = new Set();
   let highestFence = 0;
   let registration = null;
 
@@ -97,71 +141,80 @@ export function createLceQualificationHandler({adapter, supervisor, workplane, r
     if (!registration) fail('LCE_HANDLER_NOT_REGISTERED');
     const order = validateWorkOrder(workOrder);
     if (seen.has(order.workId)) return Object.freeze({status: 'REPLAYED', workId: order.workId});
+    if (inFlight.has(order.workId)) fail('LCE_WORK_ORDER_IN_FLIGHT');
     if (order.fencingToken <= highestFence) fail('LCE_FENCING_TOKEN_STALE');
     if (options.signal?.aborted) fail('LCE_WORK_ORDER_CANCELLED');
 
-    const auth = await sup.authorize({...order, handlerId: HANDLER_ID});
-    if (!auth || auth.status !== 'PASS' || auth.requestId !== order.requestId ||
-        auth.ownerGrantId !== order.ownerGrantId) fail('LCE_WORK_ORDER_UNAUTHORIZED');
-
-    const lease = await gov.admit({workId: order.workId, requestId: order.requestId,
-      size: order.size, leaseTtlMs: order.leaseTtlMs, fencingToken: order.fencingToken});
-    if (!lease || lease.status !== 'PASS' || lease.workId !== order.workId) {
-      fail('LCE_RESOURCE_ADMISSION_DENIED');
-    }
-
-    const submitted = await plane.submit({workId: order.workId, requestId: order.requestId,
-      descriptor, lease});
-    if (!submitted || submitted.status !== 'ACCEPTED' || submitted.workId !== order.workId) {
-      await gov.release({lease});
-      fail('LCE_WORKPLANE_SUBMISSION_REJECTED');
-    }
+    // Reserve identity and advance the fence BEFORE the first await.
+    inFlight.add(order.workId);
+    highestFence = order.fencingToken;
+    let lease = null;
+    let thrownError = null;
 
     try {
-      const result = await adapter.execute({requestId: order.requestId, sourceSha256: order.sourceSha256,
-        size: order.size, A: order.A, B: order.B}, options);
+      const auth = await sup.authorize({...order, handlerId: HANDLER_ID});
+      if (!auth || auth.status !== 'PASS' || auth.requestId !== order.requestId ||
+          auth.ownerGrantId !== order.ownerGrantId) fail('LCE_WORK_ORDER_UNAUTHORIZED');
+      if (options.signal?.aborted) fail('LCE_WORK_ORDER_CANCELLED_AFTER_AUTHORIZATION');
 
-      const veritas = verifyVeritasEvidence({pre: result.veritasPre, post: result.veritasPost,
-        workId: order.workId, requestId: order.requestId});
-      if (veritas.status !== 'VERIFIED') {
-        fail(`LCE_WORKER_VERITAS_${veritas.reason}`);
+      lease = await gov.admit({workId: order.workId, requestId: order.requestId,
+        size: order.size, leaseTtlMs: order.leaseTtlMs, fencingToken: order.fencingToken});
+      if (!lease || lease.status !== 'PASS' || lease.workId !== order.workId) {
+        fail('LCE_RESOURCE_ADMISSION_DENIED');
       }
-      const receipt = verifyReceiptCustody({append: result.receiptAppend,
-        readback: result.receiptReadback, workId: order.workId,
-        tenantId: result.tenantId, evidenceSha256: result.resultSha256});
-      if (receipt.status !== 'RECEIPT_CUSTODY_VERIFIED') {
-        fail(`LCE_WORKER_RECEIPT_${receipt.reason}`);
+      if (options.signal?.aborted) fail('LCE_WORK_ORDER_CANCELLED_AFTER_ADMISSION');
+
+      const submitted = await plane.submit({workId: order.workId, requestId: order.requestId,
+        descriptor, lease});
+      if (!submitted || submitted.status !== 'ACCEPTED' || submitted.workId !== order.workId) {
+        fail('LCE_WORKPLANE_SUBMISSION_REJECTED');
       }
-      const learning = verifyLearningAdmission({admission: result.learningAdmission,
-        deliveryAcknowledgment: result.learningDelivery, workId: order.workId});
+      if (options.signal?.aborted) fail('LCE_WORK_ORDER_CANCELLED_BEFORE_DISPATCH');
+
+      const result = await adapter.execute({requestId: order.requestId,
+        sourceSha256: order.sourceSha256, size: order.size, A: order.A, B: order.B},
+        {signal: options.signal, timeoutMs: options.timeoutMs ?? order.leaseTtlMs});
+      if (options.signal?.aborted) fail('LCE_WORK_ORDER_CANCELLED_AFTER_EXECUTION');
+      const chain = verifyChainResult(result, order, adapter);
 
       const checkpoint = await sup.checkpoint({workId: order.workId, requestId: order.requestId,
-        resultSha256: result.resultSha256, fencingToken: order.fencingToken});
+        resultSha256: chain.resultSha256, fencingToken: order.fencingToken});
       const readback = await plane.readback({workId: order.workId, checkpoint});
-      if (!readback || readback.status !== 'PASS' || readback.resultSha256 !== result.resultSha256) {
+      if (!readback || readback.status !== 'PASS' || readback.resultSha256 !== chain.resultSha256) {
         fail('LCE_WORKPLANE_READBACK_MISMATCH');
       }
       seen.add(order.workId);
-      highestFence = order.fencingToken;
       return Object.freeze({
         status: 'GOVERNED_EXECUTION_PASS', workId: order.workId,
-        requestId: order.requestId, resultSha256: result.resultSha256,
-        receiptId: receipt.receiptId, learningEventId: result.learningEventId,
-        learningState: learning.status, veritasState: veritas.status,
-        productionAccepted: false
+        requestId: order.requestId, resultSha256: chain.resultSha256,
+        receiptId: chain.receiptId, learningEventId: chain.learningEventId,
+        learningState: chain.status, veritasState: chain.status,
+        chainEvidence: chain, productionAccepted: false
       });
     } catch (error) {
       const recovery = recoveryDecision({stage: 'BEFORE_SUPERVISOR_COMPLETION',
-        evidence: {uncertain: error.code === 'LCE_WORKER_RECEIPT_UNCERTAIN_EXECUTION_CUSTODY'}});
-      await plane.cancel({workId: order.workId, reason: error.code ?? 'LCE_EXECUTION_FAILED',
-        recovery: recovery.status});
-      const wrapped = new Error(error.code ?? 'LCE_EXECUTION_FAILED');
-      wrapped.code = error.code ?? 'LCE_EXECUTION_FAILED';
-      wrapped.recovery = recovery;
-      throw wrapped;
+        evidence: {uncertain: error.code === 'LCE_WORKER_UNCERTAIN_EXECUTION_CUSTODY'}});
+      thrownError = new Error(error.code ?? 'LCE_EXECUTION_FAILED');
+      thrownError.code = error.code ?? 'LCE_EXECUTION_FAILED';
+      thrownError.recovery = recovery;
+      try {
+        await plane.cancel({workId: order.workId, reason: thrownError.code,
+          recovery: recovery.status});
+      } catch { /* preserve the primary failure */ }
+      throw thrownError;
     } finally {
-      const released = await gov.release({lease});
-      if (!released || released.status !== 'PASS') fail('LCE_RESOURCE_RELEASE_UNVERIFIED');
+      inFlight.delete(order.workId);
+      let released = false;
+      try {
+        if (lease) {
+          const reply = await gov.release({lease});
+          released = Boolean(reply && reply.status === 'PASS');
+        }
+      } catch { released = false; }
+      if (!released && lease) {
+        if (thrownError) thrownError.resourceCustody = 'UNRESOLVED_RELEASE';
+        else fail('LCE_RESOURCE_RELEASE_UNVERIFIED');
+      }
     }
   }
 
@@ -172,6 +225,6 @@ export function createLceQualificationHandler({adapter, supervisor, workplane, r
     register,
     handle,
     state: () => Object.freeze({registered: Boolean(registration),
-      completedWorkIds: [...seen], highestFence})
+      completedWorkIds: [...seen], inFlightWorkIds: [...inFlight], highestFence})
   });
 }

@@ -40,6 +40,8 @@ function makeHost(overrides = {}) {
   host.verifyCanonicalHost = wrap('verifyCanonicalHost', b => ({status: 'PASS',
     requestId: b.requestId, sourceSha256: b.sourceSha256, capability: b.capability,
     receiptId: 'source-pin'}));
+  host.ldwmdRelease = wrap('ldwmdRelease', b => ({status: 'PASS', requestId: b.requestId,
+    leaseId: b.lease?.leaseId, activeBytes: 0, receiptId: 'ldwmdRelease'}));
   host.outputVerify = wrap('outputVerify', b => ({status: 'PASS', requestId: b.requestId,
     resultSha256: b.resultSha256, receiptId: 'output-oracle'}));
   host.continuumStore = wrap('continuumStore', b => ({status: 'PASS',
@@ -141,4 +143,85 @@ test('missing authoritative provider binding fails closed', () => {
   delete host.learningReadback;
   assert.throws(() => createLceMiningQualificationHandler({host, ...makeRuntime()}),
     /LCE_MINING_HOST_BINDING_MISSING_learningReadback/);
+});
+
+test('concurrent identical work orders execute the computation at most once', async () => {
+  const {host, calls} = makeHost();
+  const handler = createLceMiningQualificationHandler({host, ...makeRuntime()});
+  await handler.register();
+  const wo = order({workId: 'mining-concurrent'});
+  const [first, second] = await Promise.allSettled([handler.handle(wo), handler.handle(wo)]);
+  assert.equal(first.status, 'fulfilled');
+  assert.equal(second.status, 'rejected');
+  assert.equal(second.reason.code, 'LCE_MINING_WORK_IN_FLIGHT');
+  assert.equal(calls.filter(name => name === 'ldwmdAcquire').length, 1);
+  assert.equal(calls.filter(name => name === 'outputVerify').length, 1);
+  assert.equal(handler.state().inFlightWorkIds.length, 0);
+});
+
+test('lower fence arriving during in-flight execution is rejected', async () => {
+  const {host} = makeHost();
+  const handler = createLceMiningQualificationHandler({host, ...makeRuntime()});
+  await handler.register();
+  const high = handler.handle(order({workId: 'fence-high', fencingToken: 9}));
+  await assert.rejects(handler.handle(order({workId: 'fence-low', fencingToken: 3})),
+    /LCE_MINING_FENCING_TOKEN_STALE/);
+  const result = await high;
+  assert.equal(result.status, 'GOVERNED_SHA256D_QUALIFICATION_PASS');
+  assert.equal(handler.state().highestFence, 9);
+});
+
+test('ldwmd verification failure releases the acquired lease and the governor reservation', async () => {
+  let releases = 0;
+  const runtime = makeRuntime();
+  runtime.resourceGovernor = {...runtime.resourceGovernor,
+    release: async () => { releases += 1; return {status: 'PASS'}; }};
+  const {host, calls} = makeHost({ldwmdVerify: () => ({status: 'DENIED'})});
+  const handler = createLceMiningQualificationHandler({host, ...runtime});
+  await handler.register();
+  await assert.rejects(handler.handle(order({workId: 'leak-verify'})),
+    /LCE_MINING_LDWMD_VERIFY_UNVERIFIED/);
+  assert.equal(calls.filter(name => name === 'ldwmdRelease').length, 1);
+  assert.equal(releases, 1);
+});
+
+test('cancellation after admission prevents dispatch and preserves cleanup', async () => {
+  const controller = new AbortController();
+  const runtime = makeRuntime();
+  const gov = runtime.resourceGovernor;
+  let releases = 0;
+  runtime.resourceGovernor = {...gov, admit: async b => {
+    const reply = await gov.admit(b);
+    controller.abort();
+    return reply;
+  }, release: async () => { releases += 1; return {status: 'PASS'}; }};
+  const {host, calls} = makeHost();
+  const handler = createLceMiningQualificationHandler({host, ...runtime});
+  await handler.register();
+  await assert.rejects(handler.handle(order({workId: 'cancel-after-admit'}),
+    {signal: controller.signal}), /LCE_MINING_CANCELLED_AFTER_ADMISSION/);
+  assert.equal(calls.filter(name => name === 'ldwmdAcquire').length, 0);
+  assert.equal(calls.filter(name => name === 'outputVerify').length, 0);
+  assert.equal(releases, 1);
+});
+
+test('deadline propagation terminates execution and releases resources', async () => {
+  const {host, calls} = makeHost();
+  const handler = createLceMiningQualificationHandler({host, ...makeRuntime()});
+  await handler.register();
+  await assert.rejects(handler.handle(order({workId: 'deadline-1', iterations: 100000}),
+    {timeoutMs: 1}), /LCE_MINING_DEADLINE_EXCEEDED/);
+  assert.equal(calls.filter(name => name === 'ldwmdRelease').length, 1);
+});
+
+test('an unverified release response is an unresolved resource custody failure', async () => {
+  const runtime = makeRuntime();
+  runtime.resourceGovernor = {...runtime.resourceGovernor,
+    release: async () => ({status: 'FAILED'})};
+  const {host} = makeHost();
+  const handler = createLceMiningQualificationHandler({host, ...runtime});
+  await handler.register();
+  await assert.rejects(handler.handle(order({workId: 'release-fail'})),
+    error => error.code === 'LCE_MINING_RESOURCE_RELEASE_UNVERIFIED' &&
+      error.custody === 'UNRESOLVED_RESOURCE_CUSTODY');
 });

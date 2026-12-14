@@ -134,15 +134,20 @@ test('provider resolution reports missing bindings without substituting fixtures
 });
 
 const handlerAdapter = () => {
-  const work = {requestId: 'lce-001', workId: 'work-001', tenantId: 'tenant-a'};
-  const receipt = {status: 'PASS', ...work, receiptId: 'ra-1', evidenceSha256: 'a'.repeat(64)};
+  const ledger = REQUIRED_HOST_OPERATIONS.flatMap(operation =>
+    operation === 'veritasVerify'
+      ? [0, 1].map(i => ({operation, requestId: 'lce-001', replySha256: 'a'.repeat(64),
+        elapsedNanoseconds: 1 + i, providerOrigin: 'TEST_ONLY'}))
+      : [{operation, requestId: 'lce-001', replySha256: 'a'.repeat(64),
+        elapsedNanoseconds: 1, providerOrigin: 'TEST_ONLY'}]);
   return {capability: SOFTWARE_CAPABILITY, instanceId: 'LCE-TEST-001',
     operations: REQUIRED_HOST_OPERATIONS,
     execute: async () => ({status: 'FULL_CHAIN_CONSUMER_CHECKS_PASS', productionAccepted: false,
-      resultSha256: 'a'.repeat(64), tenantId: 'tenant-a', receiptId: 'ra-1',
-      veritasPre: {...work, status: 'PASS', verdict: 'PASS', phase: 'PRE'},
-      veritasPost: {...work, status: 'PASS', verdict: 'PASS', phase: 'POST'},
-      receiptAppend: receipt, receiptReadback: receipt})};
+      independentProductionCertificate: false, requestId: 'lce-001',
+      inputSha256: 'b'.repeat(64), resultSha256: 'a'.repeat(64),
+      continuumRecordId: 'continuum-1', receiptId: 'ra-1', learningEventId: 'learning-1',
+      backend: 'LEEWAY_SOFTWARE_HOST_CPU', externalGpuProvider: false}),
+    callLedger: () => ledger.map(entry => ({...entry}))};
 };
 
 test('qualification handler registers with supervisor and dispatches a governed work order', async () => {
