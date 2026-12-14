@@ -17,6 +17,8 @@ import {createFormulaConsumer, canonicalInputHash} from '../../contracts/lce-for
 import {createContinuumRecoveryGuard} from '../../contracts/lce-continuum-recovery.mjs';
 import {createLceQualificationHandler} from '../../contracts/lce-qualification-handler.mjs';
 import {REQUIRED_HOST_OPERATIONS} from '../../core/governed-software-compute.mjs';
+import {verifyVeritasEvidence, verifyReceiptCustody, verifyLearningAdmission,
+  recoveryDecision, INTERRUPTION_STAGES} from '../../contracts/lce-execution-lifecycle.mjs';
 import {WORK_ORDER_SCHEMA} from '../../contracts/lce-qualification-handler.mjs';
 
 const job = () => ({jobId: 'job-1', tenantId: 'tenant-a', workOrderId: 'work-1',
@@ -89,6 +91,75 @@ test('storage unavailable and uncertain commit block integrated admission withou
   const uncertainWrite = await noReadback.afterWrite({status: 'PASS', ...evidence});
   assert.equal(uncertainWrite.status, 'UNCERTAIN_EXECUTION_CUSTODY');
   assert.equal(uncertainWrite.retryAllowed, false);
+});
+
+test('missing, expired and substituted Veritas evidence cannot promote output', () => {
+  const pre = {status: 'PASS', verdict: 'PASS', phase: 'PRE', workId: 'work-int-1',
+    requestId: 'req-int-1', expiresAt: Date.now() + 60000};
+  const post = {...pre, phase: 'POST'};
+  assert.equal(verifyVeritasEvidence({pre, post, workId: 'work-int-1',
+    requestId: 'req-int-1'}).status, 'VERIFIED');
+  assert.equal(verifyVeritasEvidence({pre: null, post, workId: 'work-int-1',
+    requestId: 'req-int-1'}).reason, 'VERITAS_WORK_CORRELATION_MISMATCH');
+  assert.equal(verifyVeritasEvidence({pre: {...pre, expiresAt: Date.now() - 1}, post,
+    workId: 'work-int-1', requestId: 'req-int-1'}).reason, 'VERITAS_EVIDENCE_EXPIRED');
+  assert.equal(verifyVeritasEvidence({pre, post: {...post, workId: 'other'},
+    workId: 'work-int-1', requestId: 'req-int-1'}).reason, 'VERITAS_WORK_CORRELATION_MISMATCH');
+  assert.equal(verifyVeritasEvidence({pre, post: {...post, verdict: 'FAIL'},
+    workId: 'work-int-1', requestId: 'req-int-1'}).reason, 'VERITAS_PHASE_MISMATCH');
+});
+
+test('receipt append alone does not establish completion and substituted readback is rejected', () => {
+  const append = {status: 'PASS', receiptId: 'ra-1', workId: 'work-int-1',
+    tenantId: 'tenant-a', evidenceSha256: 'd'.repeat(64)};
+  const good = verifyReceiptCustody({append, readback: {...append},
+    workId: 'work-int-1', tenantId: 'tenant-a', evidenceSha256: 'd'.repeat(64)});
+  assert.equal(good.status, 'RECEIPT_CUSTODY_VERIFIED');
+  const substituted = verifyReceiptCustody({append, readback: {...append, receiptId: 'ra-2'},
+    workId: 'work-int-1', tenantId: 'tenant-a', evidenceSha256: 'd'.repeat(64)});
+  assert.equal(substituted.status, 'UNCERTAIN_EXECUTION_CUSTODY');
+  assert.equal(substituted.retryAllowed, false);
+  const mismatched = verifyReceiptCustody({append, readback: {...append,
+    evidenceSha256: 'e'.repeat(64)}, workId: 'work-int-1', tenantId: 'tenant-a',
+    evidenceSha256: 'd'.repeat(64)});
+  assert.equal(mismatched.reason, 'RECEIPT_READBACK_CORRELATION_MISMATCH');
+  assert.equal(verifyReceiptCustody({append, readback: null, workId: 'work-int-1',
+    tenantId: 'tenant-a', evidenceSha256: 'd'.repeat(64)}).retryAllowed, false);
+});
+
+test('signed delivery acknowledgment does not replace Learning admission', () => {
+  const ack = {status: 'PASS', workId: 'work-int-1'};
+  const pending = verifyLearningAdmission({admission: null, deliveryAcknowledgment: ack,
+    workId: 'work-int-1'});
+  assert.equal(pending.status, 'PENDING_ADMISSION');
+  assert.equal(pending.retryAllowed, false);
+  const admitted = verifyLearningAdmission({admission: {status: 'PASS', workId: 'work-int-1',
+    requestId: 'work-int-1', eventId: 'learning-1'}, deliveryAcknowledgment: ack,
+    workId: 'work-int-1'});
+  assert.equal(admitted.status, 'LEARNING_ADMITTED');
+  assert.equal(admitted.deliveryAcknowledgment, 'PASS');
+  const mismatched = verifyLearningAdmission({admission: {status: 'PASS', workId: 'other',
+    requestId: 'other', eventId: 'learning-2'}, deliveryAcknowledgment: ack,
+    workId: 'work-int-1'});
+  assert.equal(mismatched.status, 'PENDING_ADMISSION');
+});
+
+test('interruptions at all nine boundaries preserve identity and uncertain custody', () => {
+  assert.equal(INTERRUPTION_STAGES.length, 9);
+  for (const stage of INTERRUPTION_STAGES) {
+    const decision = recoveryDecision({stage});
+    assert.ok(['SAFE_CANCEL', 'UNCERTAIN_EXECUTION_CUSTODY'].includes(decision.status));
+    assert.equal(decision.retryAllowed, stage === 'BEFORE_DISPATCH' || stage === 'AFTER_RESERVATION');
+    assert.equal(decision.stage, stage);
+  }
+  const uncertain = recoveryDecision({stage: 'CONTINUUM_PERSISTENCE',
+    evidence: {committed: true, verified: false}});
+  assert.equal(uncertain.status, 'UNCERTAIN_EXECUTION_CUSTODY');
+  assert.equal(uncertain.retryAllowed, false);
+  assert.equal(recoveryDecision({stage: 'AFTER_EXECUTION', evidence: {completed: true}}).status,
+    'ALREADY_COMPLETED');
+  assert.equal(recoveryDecision({stage: 'OUTPUT_VERIFICATION', evidence: {verified: true}}).status,
+    'SAFE_CONTINUE');
 });
 
 test('qualification handler rejects missing registration, stale fence and duplicate work', async () => {
