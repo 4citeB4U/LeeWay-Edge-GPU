@@ -21,8 +21,7 @@ const job = (overrides = {}) => ({
   expiresAt: new Date(Date.now() + 60000).toISOString(),
   authorizationProvenance: 'runtime-grant-1', ...overrides
 });
-const authority = j => ({status: 'PASS', jobId: j.jobId,
-  tenantId: j.tenantId, workOrderId: j.workOrderId});
+const authority = j => ({status: 'PASS', ...j});
 const consumer = (overrides = {}) => createWorkplaneConsumer({
   client: {getJob: async id => job({jobId: id})},
   validateJobAuthority: async j => authority(j), ...overrides
@@ -50,11 +49,13 @@ test('missing fields, stale fences and expired routes fail closed', async () => 
   await assert.rejects(expired.adopt('job-1'), /LCE_WORKPLANE_ROUTE_EXPIRED/);
 });
 
-test('authority mismatch and unbound validator are rejected', async () => {
+test('substituted jobs and authority mismatch are rejected', async () => {
+  const substituted = createWorkplaneConsumer({client: {getJob: async () => job({jobId: 'different-job'})},
+    validateJobAuthority: async j => ({status: 'PASS', ...j})});
+  await assert.rejects(substituted.adopt('requested-job'), /LCE_WORKPLANE_JOB_SUBSTITUTED/);
   const mismatch = createWorkplaneConsumer({client: {getJob: async () => job()},
-    validateJobAuthority: async () => ({status: 'PASS', jobId: 'other',
-      tenantId: 'tenant-a', workOrderId: 'work-1'})});
-  await assert.rejects(mismatch.adopt('job-1'), /LCE_WORKPLANE_JOB_AUTHORITY_INVALID/);
+    validateJobAuthority: async j => ({...j, status: 'PASS', workOrderId: 'other'} )});
+  await assert.rejects(mismatch.adopt('job-1'), /LCE_WORKPLANE_AUTHORITY_MISMATCH_workOrderId/);
   assert.throws(() => createWorkplaneConsumer({client: {getJob: async () => job()}}),
     /LCE_WORKPLANE_AUTHORITY_VALIDATOR_UNBOUND/);
   assert.equal(REQUIRED_JOB_FIELDS.length, 11);

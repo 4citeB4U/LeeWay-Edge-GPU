@@ -25,11 +25,16 @@ export function canonicalEvidence(value, ancestors = new Set(), depth = 0) {
   if (typeof value === 'string') return JSON.stringify(value);
   if (Array.isArray(value)) {
     if (ancestors.has(value)) fail('LCE_EVIDENCE_CYCLE_INVALID');
-    // `index in value` accepts inherited indices; `map().join()` then drops
-    // holes and yields invalid JSON. Require true own elements only.
+    // Input-controlled subclasses may override map/iteration and emit invalid
+    // bytes. Only the intrinsic Array prototype is accepted.
+    if (Object.getPrototypeOf(value) !== Array.prototype) fail('LCE_EVIDENCE_PROTOTYPE_INVALID');
     const own = Object.prototype.hasOwnProperty;
+    const parts = [];
     for (let index = 0; index < value.length; index += 1) {
       if (!own.call(value, index)) fail('LCE_EVIDENCE_SPARSE_ARRAY_INVALID');
+      const descriptor = Object.getOwnPropertyDescriptor(value, index);
+      if (descriptor.get || descriptor.set) fail('LCE_EVIDENCE_ACCESSOR_INVALID');
+      parts.push(canonicalEvidence(value[index], ancestors, depth + 1));
     }
     for (const name of Object.getOwnPropertyNames(value)) {
       if (name === 'length') continue;
@@ -37,13 +42,16 @@ export function canonicalEvidence(value, ancestors = new Set(), depth = 0) {
       if (!Number.isSafeInteger(index) || index < 0 || index >= 4294967295 ||
           String(index) !== name || !own.call(value, name)) {
         fail('LCE_EVIDENCE_ARRAY_PROPERTY_INVALID');
+      } else {
+        const descriptor = Object.getOwnPropertyDescriptor(value, name);
+        if (descriptor.get || descriptor.set) fail('LCE_EVIDENCE_ACCESSOR_INVALID');
       }
     }
     if (Object.getOwnPropertySymbols(value).length > 0) {
       fail('LCE_EVIDENCE_ARRAY_PROPERTY_INVALID');
     }
     ancestors.add(value);
-    const encoded = '[' + value.map(item => canonicalEvidence(item, ancestors, depth + 1)).join(',') + ']';
+    const encoded = '[' + parts.join(',') + ']';
     ancestors.delete(value);
     return encoded;
   }

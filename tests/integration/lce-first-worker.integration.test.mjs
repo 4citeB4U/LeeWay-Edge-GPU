@@ -13,7 +13,7 @@ ASSURANCE: Development tests only; no genuine authority, receipt or production e
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createWorkplaneConsumer} from '../../contracts/lce-workplane-consumer.mjs';
-import {createFormulaConsumer} from '../../contracts/lce-formula-consumer.mjs';
+import {createFormulaConsumer, canonicalInputHash} from '../../contracts/lce-formula-consumer.mjs';
 import {createContinuumRecoveryGuard} from '../../contracts/lce-continuum-recovery.mjs';
 import {createLceQualificationHandler} from '../../contracts/lce-qualification-handler.mjs';
 import {REQUIRED_HOST_OPERATIONS} from '../../core/governed-software-compute.mjs';
@@ -25,8 +25,7 @@ const job = () => ({jobId: 'job-1', tenantId: 'tenant-a', workOrderId: 'work-1',
   expiresAt: new Date(Date.now() + 60000).toISOString(),
   authorizationProvenance: 'TEST_ONLY_GRANT'});
 const workplane = () => createWorkplaneConsumer({client: {getJob: async id => job({jobId: id})},
-  validateJobAuthority: async j => ({status: 'PASS', jobId: j.jobId,
-    tenantId: j.tenantId, workOrderId: j.workOrderId})});
+  validateJobAuthority: async j => ({status: 'PASS', ...j})});
 const matrix = () => Array.from({length: 16}, (_, i) =>
   Array.from({length: 6}, (_, j) => (i * 6 + j) % 70));
 const provenance = () => ({source: 'TEST_ONLY_CONTRACT', mapping: 'raw-base64-v1',
@@ -35,11 +34,14 @@ const formula = calls => createFormulaConsumer({client: {
   health: async () => ({formula: 'LEEWAY-FORMULA-v1.0', status: 'LEEWAY_FORMULA_V1_PASS'}),
   evaluate: async () => { calls.evaluate += 1; return {result: {
     formulaId: 'LEEWAY-FORMULA-v1.0', adapterId: 'raw-base64-v1',
-    inputHash: 'b'.repeat(64), resultHash: 'c'.repeat(64),
+    inputHash: canonicalInputHash(matrix()), resultHash: 'c'.repeat(64),
     decimalState: [4, 50, 63, 59, 48, 69], base64State: ['E', 'y', '/', '7', 'w', 'BF'],
     receiptPath: 'test://receipt', evaluatedAt: '2026-12-13T00:00:00Z'}}; }
 }});
-const continuum = status => ({status: async () => status, readback: async () => ({status: 'PASS'})});
+const evidence = {requestId: 'req-int', workId: 'work-int-1', tenantId: 'tenant-a',
+  receiptId: 'receipt-int', contentSha256: 'a'.repeat(64)};
+const continuum = status => ({status: async () => status,
+  readback: async () => ({status: 'PASS', ...evidence})});
 const adapter = () => ({capability: 'leeway.gpu.software.compute', instanceId: 'LCE-TEST-001',
   operations: REQUIRED_HOST_OPERATIONS, execute: async () => ({status: 'FULL_CHAIN_CONSUMER_CHECKS_PASS',
     productionAccepted: false})});
@@ -79,12 +81,12 @@ test('storage unavailable and uncertain commit block integrated admission withou
   assert.equal((await blocked.beforeAdmission({requestId: 'req-1'})).reason, 'STORAGE_UNAVAILABLE');
   const uncertain = createContinuumRecoveryGuard({provider: continuum({carrierHttpStatus: 200,
     providerHttpStatus: 200, providerState: 'READY'})});
-  const outcome = await uncertain.afterWrite({status: 'PASS', receiptId: 'r1'});
+  const outcome = await uncertain.afterWrite({status: 'PASS', ...evidence});
   assert.equal(outcome.status, 'EVIDENCE_ADMITTED');
   const noReadback = createContinuumRecoveryGuard({provider: {status: async () =>
     ({carrierHttpStatus: 200, providerHttpStatus: 200, providerState: 'READY'}),
     readback: async () => ({status: 'BLOCKED'})}});
-  const uncertainWrite = await noReadback.afterWrite({status: 'PASS', receiptId: 'r2'});
+  const uncertainWrite = await noReadback.afterWrite({status: 'PASS', ...evidence});
   assert.equal(uncertainWrite.status, 'UNCERTAIN_EXECUTION_CUSTODY');
   assert.equal(uncertainWrite.retryAllowed, false);
 });

@@ -104,7 +104,7 @@ test('inherited indices, out-of-range, symbol and hidden array properties fail c
   InheritedArray.prototype[0] = 9;
   const inherited = new InheritedArray(2);
   inherited[1] = 'x';
-  assert.throws(() => canonicalEvidenceBytes(inherited), /LCE_EVIDENCE_SPARSE_ARRAY_INVALID/);
+  assert.throws(() => canonicalEvidenceBytes(inherited), /LCE_EVIDENCE_(SPARSE_ARRAY|PROTOTYPE)_INVALID/);
 
   const outOfRange = [1]; outOfRange['4294967295'] = 'hidden';
   assert.throws(() => canonicalEvidenceBytes(outOfRange), /LCE_EVIDENCE_ARRAY_PROPERTY_INVALID/);
@@ -114,6 +114,18 @@ test('inherited indices, out-of-range, symbol and hidden array properties fail c
 
   const hidden = [1]; Object.defineProperty(hidden, 'note', {value: 'x', enumerable: false});
   assert.throws(() => canonicalEvidenceBytes(hidden), /LCE_EVIDENCE_ARRAY_PROPERTY_INVALID/);
+});
+
+test('overridden iteration and accessor array elements fail closed', () => {
+  class OverriddenArray extends Array { map() { return [undefined]; } }
+  const overridden = new OverriddenArray(1); overridden[0] = 1;
+  assert.throws(() => canonicalEvidenceBytes(overridden), /LCE_EVIDENCE_PROTOTYPE_INVALID/);
+
+  let reads = 0;
+  const accessor = [1, 2];
+  Object.defineProperty(accessor, 0, {get: () => { reads += 1; return reads; }, enumerable: true});
+  assert.throws(() => canonicalEvidenceBytes(accessor), /LCE_EVIDENCE_ACCESSOR_INVALID/);
+  assert.equal(reads, 0);
 });
 
 test('hidden, symbol and accessor object properties fail closed', () => {

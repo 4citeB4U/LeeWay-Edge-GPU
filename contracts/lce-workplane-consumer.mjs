@@ -25,6 +25,7 @@ export function createWorkplaneConsumer({client, validateJobAuthority} = {}) {
     if (!ID.test(jobId ?? '')) fail('LCE_WORKPLANE_JOB_ID_INVALID');
     const job = await client.getJob(jobId);
     if (!job || typeof job !== 'object') fail('LCE_WORKPLANE_JOB_NOT_FOUND');
+    if (job.jobId !== jobId) fail('LCE_WORKPLANE_JOB_SUBSTITUTED');
     const missing = REQUIRED_JOB_FIELDS.filter(field => {
       const value = job[field];
       return value === undefined || value === null ||
@@ -36,9 +37,9 @@ export function createWorkplaneConsumer({client, validateJobAuthority} = {}) {
       fail('LCE_WORKPLANE_ROUTE_EXPIRED');
     }
     const authority = await validateJobAuthority(job);
-    if (!authority || authority.status !== 'PASS' || authority.jobId !== job.jobId ||
-        authority.tenantId !== job.tenantId || authority.workOrderId !== job.workOrderId) {
-      fail('LCE_WORKPLANE_JOB_AUTHORITY_INVALID');
+    if (!authority || authority.status !== 'PASS') fail('LCE_WORKPLANE_JOB_AUTHORITY_INVALID');
+    for (const field of REQUIRED_JOB_FIELDS) {
+      if (authority[field] !== job[field]) fail(`LCE_WORKPLANE_AUTHORITY_MISMATCH_${field}`);
     }
     return Object.freeze({
       schema: 'leeway.lce.workplane-adopted-job.v1',
