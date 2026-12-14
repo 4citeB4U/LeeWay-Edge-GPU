@@ -1,8 +1,20 @@
+/*
+LEEWAY HEADER — DO NOT REMOVE
+REGION: LEEWAY.COMPUTATIONAL_ENGINE.IDENTITY
+TAG: LEEWAY.LCE.FLAGSHIP.001.IDENTITY
+WHAT: Establish permanent LCE product identity.
+WHY: Preserve existing application compatibility.
+WHO: Creator-authorized engineering contributors.
+WHERE: contracts/gpu-platform-contract.mjs
+WHEN: Flagship Release 001.
+HOW: Scoped identity repair; preserve service ID.
+LICENSE: Existing repository MIT terms.
+*/
 // Product policy and evidence inventory only. This module does not execute work,
 // verify receipts, select a backend, or certify a platform.
 export const LEEWAY_GPU_PRODUCT = Object.freeze({
   serviceId: 'leeway.gpu.service',
-  productName: 'LeeWay Edge GPU',
+  productName: 'LeeWay Computational Engine',
   contractVersion: '1.0.0',
 });
 

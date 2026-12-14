@@ -1,6 +1,18 @@
-# LeeWay Edge GPU
+<!--
+LEEWAY HEADER — DO NOT REMOVE
+REGION: LEEWAY.COMPUTATIONAL_ENGINE.IDENTITY
+TAG: LEEWAY.LCE.FLAGSHIP.001.IDENTITY
+WHAT: Establish permanent LCE product identity.
+WHY: Preserve existing application compatibility.
+WHO: Creator-authorized engineering contributors.
+WHERE: README.md
+WHEN: Flagship Release 001.
+HOW: Scoped identity repair; preserve service ID.
+LICENSE: Existing repository MIT terms.
+-->
+# LeeWay Computational Engine (LCE)
 
-**One standalone LeeWay GPU product for Windows, Linux, Samsung/Android, macOS, iPhone and iPad.**
+**One standalone LeeWay Computational Engine for Windows, Linux, Samsung/Android, macOS, iPhone and iPad.**
 
 Creator: Leonard Lee / LeeWay Industries. Source owner: `4citeB4U/LeeWay-Edge-GPU`. Product identity: `leeway.gpu.service`. Applications submit work through the existing Device Bridge GPU service and SDK. Device execution APIs are implementation adapters beneath this shared product identity.
 
