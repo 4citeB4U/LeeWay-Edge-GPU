@@ -34,8 +34,8 @@ function fixtureRoot(valid = true) {
 
 test('candidate list comes only from supplied discovery inputs', () => {
   const list = buildContinuumCandidates({
-    envValue: 'C:\\nonexistent\\continuum',
-    discoveredPaths: ['E:\\runtime\\providers\\continuum\\service.mjs'],
+    envValue: path.join(path.sep, 'nonexistent', 'continuum'),
+    discoveredPaths: [path.join(path.sep, 'runtime', 'providers', 'continuum', 'service.mjs')],
     explicitRoots: ['/approved/continuum', '/approved/continuum']
   });
   assert.equal(list.length, 3);
