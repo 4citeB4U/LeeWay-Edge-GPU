@@ -12,6 +12,12 @@ LICENSE: MIT
 ASSURANCE: Serialization utility only; no authority or receipt issuance.
 */
 const fail = code => { const e = new Error(code); e.code = code; throw e; };
+// Capture intrinsics at module load: a compromised global Array/JSON method
+// must not change canonical bytes or hash inputs.
+const join = Array.prototype.join;
+const sort = Array.prototype.sort;
+const keysOf = Object.keys;
+const stringify = JSON.stringify;
 
 /** Byte-compatible with Continuum sqlite-provider canonicalJson for supported JSON values. */
 export function canonicalEvidence(value, ancestors = new Set(), depth = 0) {
@@ -20,7 +26,7 @@ export function canonicalEvidence(value, ancestors = new Set(), depth = 0) {
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) fail('LCE_EVIDENCE_NUMBER_INVALID');
-    return JSON.stringify(value);
+    return stringify(value);
   }
   if (typeof value === 'string') return JSON.stringify(value);
   if (Array.isArray(value)) {
@@ -51,7 +57,7 @@ export function canonicalEvidence(value, ancestors = new Set(), depth = 0) {
       fail('LCE_EVIDENCE_ARRAY_PROPERTY_INVALID');
     }
     ancestors.add(value);
-    const encoded = '[' + parts.join(',') + ']';
+    const encoded = '[' + join.call(parts, ',') + ']';
     ancestors.delete(value);
     return encoded;
   }
@@ -71,8 +77,13 @@ export function canonicalEvidence(value, ancestors = new Set(), depth = 0) {
       fail('LCE_EVIDENCE_OBJECT_PROPERTY_INVALID');
     }
     ancestors.add(value);
-    const encoded = '{' + Object.keys(value).sort().map(key =>
-      JSON.stringify(key) + ':' + canonicalEvidence(value[key], ancestors, depth + 1)).join(',') + '}';
+    const objectKeys = keysOf(value);
+    sort.call(objectKeys);
+    const parts = [];
+    for (const key of objectKeys) {
+      parts.push(stringify(key) + ':' + canonicalEvidence(value[key], ancestors, depth + 1));
+    }
+    const encoded = '{' + join.call(parts, ',') + '}';
     ancestors.delete(value);
     return encoded;
   }

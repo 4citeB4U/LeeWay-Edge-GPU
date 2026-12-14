@@ -44,9 +44,17 @@ const evidence = {requestId: 'req-int', workId: 'work-int-1', tenantId: 'tenant-
   receiptId: 'receipt-int', contentSha256: 'a'.repeat(64)};
 const continuum = status => ({status: async () => status,
   readback: async () => ({status: 'PASS', ...evidence})});
-const adapter = () => ({capability: 'leeway.gpu.software.compute', instanceId: 'LCE-TEST-001',
-  operations: REQUIRED_HOST_OPERATIONS, execute: async () => ({status: 'FULL_CHAIN_CONSUMER_CHECKS_PASS',
-    productionAccepted: false})});
+const adapter = () => {
+  const work = {requestId: 'req-int-1', workId: 'work-int-1', tenantId: 'tenant-a'};
+  const receipt = {status: 'PASS', ...work, receiptId: 'ra-int', evidenceSha256: 'a'.repeat(64)};
+  return {capability: 'leeway.gpu.software.compute', instanceId: 'LCE-TEST-001',
+    operations: REQUIRED_HOST_OPERATIONS,
+    execute: async () => ({status: 'FULL_CHAIN_CONSUMER_CHECKS_PASS', productionAccepted: false,
+      resultSha256: 'a'.repeat(64), tenantId: 'tenant-a', receiptId: 'ra-int',
+      veritasPre: {...work, status: 'PASS', verdict: 'PASS', phase: 'PRE'},
+      veritasPost: {...work, status: 'PASS', verdict: 'PASS', phase: 'POST'},
+      receiptAppend: receipt, receiptReadback: receipt})};
+};
 const handlerDeps = () => ({adapter: adapter(),
   supervisor: {register: async d => ({status: 'PASS', handlerId: d.handlerId}),
     authorize: async b => ({status: 'PASS', requestId: b.requestId, ownerGrantId: b.ownerGrantId}),
@@ -83,11 +91,13 @@ test('storage unavailable and uncertain commit block integrated admission withou
   assert.equal((await blocked.beforeAdmission({requestId: 'req-1'})).reason, 'STORAGE_UNAVAILABLE');
   const uncertain = createContinuumRecoveryGuard({provider: continuum({carrierHttpStatus: 200,
     providerHttpStatus: 200, providerState: 'READY'})});
+  await uncertain.beforeAdmission({requestId: 'req-int', workId: 'work-int-1', tenantId: 'tenant-a'});
   const outcome = await uncertain.afterWrite({status: 'PASS', ...evidence});
   assert.equal(outcome.status, 'EVIDENCE_ADMITTED');
   const noReadback = createContinuumRecoveryGuard({provider: {status: async () =>
     ({carrierHttpStatus: 200, providerHttpStatus: 200, providerState: 'READY'}),
     readback: async () => ({status: 'BLOCKED'})}});
+  await noReadback.beforeAdmission({requestId: 'req-int', workId: 'work-int-1', tenantId: 'tenant-a'});
   const uncertainWrite = await noReadback.afterWrite({status: 'PASS', ...evidence});
   assert.equal(uncertainWrite.status, 'UNCERTAIN_EXECUTION_CUSTODY');
   assert.equal(uncertainWrite.retryAllowed, false);

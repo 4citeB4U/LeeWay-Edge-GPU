@@ -125,7 +125,30 @@ test('overridden iteration and accessor matrix values are rejected before evalua
   const accessor = matrix();
   Object.defineProperty(accessor[4], 3, {get: () => 5, enumerable: true});
   await assert.rejects(guarded.formulaEvaluate({...request(), input: {matrix: accessor}},
-    provenance()), /LCE_FORMULA_MATRIX_ACCESSOR_INVALID/);
+    provenance()), /LCE_FORMULA_(MATRIX_ACCESSOR_INVALID|MATRIX_PROPERTY_INVALID)/);
+  assert.equal(calls, 0);
+});
+
+test('cross-adapter replay and outer-row accessors are rejected', async () => {
+  const clientFor = adapterId => ({health: async () => ({}),
+    evaluate: async () => canonicalResult({adapterId})});
+  const other = createFormulaConsumer({client: clientFor('runtime-state-v1')});
+  const first = await other.formulaEvaluate({adapterId: 'runtime-state-v1',
+    input: {matrix: matrix()}}, provenance());
+  const raw = createFormulaConsumer({client: clientFor('raw-base64-v1')});
+  await assert.rejects(raw.formulaReplayVerify(request(), provenance(), first),
+    /LCE_FORMULA_REPLAY_ADAPTER_MISMATCH/);
+
+  let reads = 0;
+  const outer = matrix();
+  Object.defineProperty(outer, 3, {get: () => { reads += 1; return Array.from({length: 6}, () => 1); },
+    enumerable: true});
+  let calls = 0;
+  const guarded = createFormulaConsumer({client: {health: async () => ({}),
+    evaluate: async () => { calls += 1; return canonicalResult(); }}});
+  await assert.rejects(guarded.formulaEvaluate({...request(), input: {matrix: outer}}, provenance()),
+    /LCE_FORMULA_MATRIX_PROPERTY_INVALID/);
+  assert.equal(reads, 0);
   assert.equal(calls, 0);
 });
 

@@ -12,6 +12,8 @@ LICENSE: MIT
 ASSURANCE: Contract implementation; production registration requires owner authorization.
 */
 import {createHash} from 'node:crypto';
+import {verifyVeritasEvidence, verifyReceiptCustody, verifyLearningAdmission,
+  recoveryDecision} from './lce-execution-lifecycle.mjs';
 
 export const WORK_ORDER_SCHEMA = 'leeway.lce.work-order.v1';
 export const HANDLER_ID = 'leeway.lce.qualification.v1';
@@ -118,6 +120,21 @@ export function createLceQualificationHandler({adapter, supervisor, workplane, r
     try {
       const result = await adapter.execute({requestId: order.requestId, sourceSha256: order.sourceSha256,
         size: order.size, A: order.A, B: order.B}, options);
+
+      const veritas = verifyVeritasEvidence({pre: result.veritasPre, post: result.veritasPost,
+        workId: order.workId, requestId: order.requestId});
+      if (veritas.status !== 'VERIFIED') {
+        fail(`LCE_WORKER_VERITAS_${veritas.reason}`);
+      }
+      const receipt = verifyReceiptCustody({append: result.receiptAppend,
+        readback: result.receiptReadback, workId: order.workId,
+        tenantId: result.tenantId, evidenceSha256: result.resultSha256});
+      if (receipt.status !== 'RECEIPT_CUSTODY_VERIFIED') {
+        fail(`LCE_WORKER_RECEIPT_${receipt.reason}`);
+      }
+      const learning = verifyLearningAdmission({admission: result.learningAdmission,
+        deliveryAcknowledgment: result.learningDelivery, workId: order.workId});
+
       const checkpoint = await sup.checkpoint({workId: order.workId, requestId: order.requestId,
         resultSha256: result.resultSha256, fencingToken: order.fencingToken});
       const readback = await plane.readback({workId: order.workId, checkpoint});
@@ -129,12 +146,19 @@ export function createLceQualificationHandler({adapter, supervisor, workplane, r
       return Object.freeze({
         status: 'GOVERNED_EXECUTION_PASS', workId: order.workId,
         requestId: order.requestId, resultSha256: result.resultSha256,
-        receiptId: result.receiptId, learningEventId: result.learningEventId,
+        receiptId: receipt.receiptId, learningEventId: result.learningEventId,
+        learningState: learning.status, veritasState: veritas.status,
         productionAccepted: false
       });
     } catch (error) {
-      await plane.cancel({workId: order.workId, reason: error.code ?? 'LCE_EXECUTION_FAILED'});
-      throw error;
+      const recovery = recoveryDecision({stage: 'BEFORE_SUPERVISOR_COMPLETION',
+        evidence: {uncertain: error.code === 'LCE_WORKER_RECEIPT_UNCERTAIN_EXECUTION_CUSTODY'}});
+      await plane.cancel({workId: order.workId, reason: error.code ?? 'LCE_EXECUTION_FAILED',
+        recovery: recovery.status});
+      const wrapped = new Error(error.code ?? 'LCE_EXECUTION_FAILED');
+      wrapped.code = error.code ?? 'LCE_EXECUTION_FAILED';
+      wrapped.recovery = recovery;
+      throw wrapped;
     } finally {
       const released = await gov.release({lease});
       if (!released || released.status !== 'PASS') fail('LCE_RESOURCE_RELEASE_UNVERIFIED');

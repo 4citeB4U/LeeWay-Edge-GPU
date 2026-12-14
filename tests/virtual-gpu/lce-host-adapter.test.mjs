@@ -133,9 +133,20 @@ test('provider resolution reports missing bindings without substituting fixtures
   assert.equal(partial.missing.length, 16);
 });
 
+const handlerAdapter = () => {
+  const work = {requestId: 'lce-001', workId: 'work-001', tenantId: 'tenant-a'};
+  const receipt = {status: 'PASS', ...work, receiptId: 'ra-1', evidenceSha256: 'a'.repeat(64)};
+  return {capability: SOFTWARE_CAPABILITY, instanceId: 'LCE-TEST-001',
+    operations: REQUIRED_HOST_OPERATIONS,
+    execute: async () => ({status: 'FULL_CHAIN_CONSUMER_CHECKS_PASS', productionAccepted: false,
+      resultSha256: 'a'.repeat(64), tenantId: 'tenant-a', receiptId: 'ra-1',
+      veritasPre: {...work, status: 'PASS', verdict: 'PASS', phase: 'PRE'},
+      veritasPost: {...work, status: 'PASS', verdict: 'PASS', phase: 'POST'},
+      receiptAppend: receipt, receiptReadback: receipt})};
+};
+
 test('qualification handler registers with supervisor and dispatches a governed work order', async () => {
-  const {host} = makeHost();
-  const adapter = createLceHostAdapter({host, instanceId: 'LCE-TEST-001'});
+  const adapter = handlerAdapter();
   const handler = createLceQualificationHandler({adapter, ...makeRuntime()});
   assert.equal(handler.descriptor.handlerId, HANDLER_ID);
   const registered = await handler.register();
@@ -147,15 +158,13 @@ test('qualification handler registers with supervisor and dispatches a governed 
 });
 
 test('handler refuses dispatch before registration', async () => {
-  const {host} = makeHost();
-  const adapter = createLceHostAdapter({host, instanceId: 'LCE-TEST-001'});
+  const adapter = handlerAdapter();
   const handler = createLceQualificationHandler({adapter, ...makeRuntime()});
   await assert.rejects(handler.handle(workOrder()), /LCE_HANDLER_NOT_REGISTERED/);
 });
 
 test('handler rejects replay, stale fencing, invalid fields and unauthorized work', async () => {
-  const {host} = makeHost();
-  const adapter = createLceHostAdapter({host, instanceId: 'LCE-TEST-001'});
+  const adapter = handlerAdapter();
   const runtime = makeRuntime();
   const handler = createLceQualificationHandler({adapter, ...runtime});
   await handler.register();
@@ -174,8 +183,8 @@ test('handler rejects replay, stale fencing, invalid fields and unauthorized wor
 });
 
 test('handler denies resource admission and cancellation without leaking execution', async () => {
-  const {host, calls} = makeHost();
-  const adapter = createLceHostAdapter({host, instanceId: 'LCE-TEST-001'});
+  const {calls} = makeHost();
+  const adapter = handlerAdapter();
   const runtime = makeRuntime();
   const denied = createLceQualificationHandler({adapter, ...runtime,
     resourceGovernor: {...runtime.resourceGovernor, admit: async () => ({status: 'DENIED'})}});

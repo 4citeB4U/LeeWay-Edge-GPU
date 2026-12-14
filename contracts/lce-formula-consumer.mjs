@@ -14,6 +14,7 @@ ASSURANCE: Consumer adapter only; no Formula result or receipt is generated here
 import {createHash} from 'node:crypto';
 
 const fail = code => { const e = new Error(code); e.code = code; throw e; };
+const join = Array.prototype.join;
 export const FORMULA_ID = 'LEEWAY-FORMULA-v1.0';
 export const SUPPORTED_ADAPTERS = Object.freeze(['raw-base64-v1', 'runtime-state-v1']);
 
@@ -23,6 +24,8 @@ function validateOwnArray(value, expectedLength, sparseCode, propertyCode) {
   if (Object.getPrototypeOf(value) !== Array.prototype) fail(propertyCode);
   for (let index = 0; index < value.length; index += 1) {
     if (!own.call(value, index)) fail(sparseCode);
+    const descriptor = Object.getOwnPropertyDescriptor(value, index);
+    if (descriptor.get || descriptor.set) fail(propertyCode);
   }
   for (const name of Object.getOwnPropertyNames(value)) {
     if (name === 'length') continue;
@@ -50,9 +53,9 @@ export function canonicalInputHash(matrix) {
       if (!Number.isInteger(value) || value < 0 || value > 69) fail('LCE_FORMULA_MATRIX_INVALID');
       cells.push(String(value));
     }
-    rows.push(cells.join(','));
+    rows.push(join.call(cells, ','));
   }
-  return createHash('sha256').update(rows.join('\n'), 'utf8').digest('hex');
+  return createHash('sha256').update(join.call(rows, '\n'), 'utf8').digest('hex');
 }
 
 function validateRequest(request) {
@@ -110,6 +113,9 @@ export function createFormulaConsumer({client, traceId} = {}) {
       fail('LCE_FORMULA_REPLAY_BASELINE_INVALID');
     }
     if (first.inputHash !== expectedInputHash) fail('LCE_FORMULA_REPLAY_INPUT_MISMATCH');
+    if (first.adapterId && first.adapterId !== request.adapterId) {
+      fail('LCE_FORMULA_REPLAY_ADAPTER_MISMATCH');
+    }
     const replay = await formulaEvaluate(request, provenance);
     if (replay.inputHash !== first.inputHash || replay.resultHash !== first.resultHash ||
         replay.formulaId !== first.formulaId ||

@@ -128,6 +128,23 @@ test('overridden iteration and accessor array elements fail closed', () => {
   assert.equal(reads, 0);
 });
 
+test('global Array method overrides cannot change canonical bytes', () => {
+  const originalMap = Array.prototype.map;
+  const originalJoin = Array.prototype.join;
+  const originalSort = Array.prototype.sort;
+  const expected = canonicalEvidenceBytes({b: [1, 2], a: {z: 3, y: 4}}).toString('utf8');
+  try {
+    Array.prototype.map = () => ['BROKEN'];
+    Array.prototype.join = () => 'BROKEN';
+    Array.prototype.sort = () => ['BROKEN'];
+    assert.equal(canonicalEvidenceBytes({b: [1, 2], a: {z: 3, y: 4}}).toString('utf8'), expected);
+  } finally {
+    Array.prototype.map = originalMap;
+    Array.prototype.join = originalJoin;
+    Array.prototype.sort = originalSort;
+  }
+});
+
 test('hidden, symbol and accessor object properties fail closed', () => {
   const hidden = {a: 1}; Object.defineProperty(hidden, 'b', {value: 2, enumerable: false});
   assert.throws(() => canonicalEvidenceBytes(hidden), /LCE_EVIDENCE_OBJECT_PROPERTY_INVALID/);

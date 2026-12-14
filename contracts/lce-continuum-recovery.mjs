@@ -43,6 +43,9 @@ export function createContinuumRecoveryGuard({provider, priorReceipt = null} = {
   if (!provider || typeof provider.status !== 'function' || typeof provider.readback !== 'function') {
     fail('LCE_CONTINUUM_RECOVERY_PROVIDER_INVALID');
   }
+  let activeRequest = null;
+  const bind = request => Object.freeze({requestId: request.requestId,
+    workId: request.workId, tenantId: request.tenantId});
 
   async function beforeAdmission(request) {
     if (!request || !ID.test(request.requestId ?? '')) fail('LCE_CONTINUUM_REQUEST_ID_INVALID');
@@ -50,25 +53,34 @@ export function createContinuumRecoveryGuard({provider, priorReceipt = null} = {
     const classified = classifyContinuumAvailability(availability);
     if (!classified.admitted) return {status: 'BLOCKED', reason: classified.status};
     if (priorReceipt) {
+      for (const field of ['requestId', 'workId', 'tenantId']) {
+        if (priorReceipt[field] !== request[field]) {
+          return {status: 'BLOCKED', reason: `REPLAY_REQUEST_MISMATCH_${field}`};
+        }
+      }
       const readback = await provider.readback(priorReceipt.receiptId);
       if (!readback || readback.status !== 'PASS') {
         return {status: 'BLOCKED', reason: 'PRIOR_RECEIPT_READBACK_UNAVAILABLE'};
       }
       requireCorrelation(priorReceipt, readback);
+      activeRequest = bind(request);
       return {status: 'REPLAY_GUARD_PASS', priorReceipt, readback};
     }
+    activeRequest = bind(request);
     return {status: 'ADMISSION_ALLOWED'};
   }
 
   async function afterWrite(outcome) {
     if (!outcome || typeof outcome.status !== 'string') fail('LCE_CONTINUUM_WRITE_OUTCOME_INVALID');
+    if (!activeRequest) fail('LCE_CONTINUUM_NO_AUTHORIZED_ADMISSION');
     if (outcome.status === 'PASS') {
       const readback = await provider.readback(outcome.receiptId);
       if (!readback || readback.status !== 'PASS') {
         return {status: 'UNCERTAIN_EXECUTION_CUSTODY', retryAllowed: false,
           reason: 'WRITE_COMMITTED_READBACK_UNAVAILABLE'};
       }
-      requireCorrelation(outcome, readback);
+      requireCorrelation({...activeRequest, receiptId: outcome.receiptId,
+        contentSha256: outcome.contentSha256}, readback);
       return {status: 'EVIDENCE_ADMITTED', receiptId: outcome.receiptId, readback};
     }
     return {status: 'WRITE_NOT_COMMITTED', retryAllowed: false, reason: outcome.reason ?? 'WRITE_FAILED'};
@@ -76,6 +88,9 @@ export function createContinuumRecoveryGuard({provider, priorReceipt = null} = {
 
   async function afterAuthorizedRecovery(recovery) {
     if (!recovery || !ID.test(recovery.requestId ?? '')) fail('LCE_CONTINUUM_REQUEST_ID_INVALID');
+    if (!activeRequest || recovery.requestId !== activeRequest.requestId) {
+      fail('LCE_CONTINUUM_RECOVERY_REQUEST_MISMATCH');
+    }
     const availability = await provider.status();
     const classified = classifyContinuumAvailability(availability);
     if (!classified.admitted) return {status: 'BLOCKED', reason: classified.status};
@@ -83,7 +98,8 @@ export function createContinuumRecoveryGuard({provider, priorReceipt = null} = {
     if (!readback || readback.status !== 'PASS') {
       return {status: 'BLOCKED', reason: 'RECOVERY_READBACK_UNVERIFIED'};
     }
-    requireCorrelation(recovery, readback);
+    requireCorrelation({...activeRequest, receiptId: recovery.receiptId,
+      contentSha256: recovery.contentSha256}, readback);
     return {status: 'RECOVERY_READBACK_VERIFIED', requestId: recovery.requestId, readback};
   }
 
