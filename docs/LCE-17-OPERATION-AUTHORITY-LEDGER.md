@@ -54,4 +54,4 @@ Interfaces: `createTestOnlyAuthority({ownerId, issuerId})` -> `issue`, `verifyLe
 
 ## Independence and merge status
 
-Independent exact-head qualification for 5b5697a is outstanding. Evidence harness: `tools/Invoke-LceIndependentVerification.ps1` on branch `opencode/independent-verification-harness-20261214`. PR #34 is OPEN, not merged; repository rules require approval from someone other than the last pusher and a `governance` status check that has not reported. No bypass, fabricated approval or Veritas PASS was produced.
+Independent exact-head qualification for 5b5697a is outstanding. Evidence harness: `tools/Invoke-LceIndependentVerification.ps1` on branch `leeway/independent-verification-harness-20261214`. PR #34 is OPEN, not merged; repository rules require approval from someone other than the last pusher and a `governance` status check that has not reported. No bypass, fabricated approval or Veritas PASS was produced.
