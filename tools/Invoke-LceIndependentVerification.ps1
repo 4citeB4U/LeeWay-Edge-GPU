@@ -4,7 +4,7 @@ REGION: LEEWAY.COMPUTATIONAL_ENGINE.INDEPENDENT_EVIDENCE
 TAG: LEEWAY.LCE.INDEPENDENT_VERIFICATION_HARNESS.V1
 WHAT: Reproducible read-only exact-head evidence harness for an independent reviewer.
 WHY: Produce inspectable evidence without fabricating Veritas PASS, receipts, or approvals.
-WHO: Written by OpenCode contributor; MUST be executed and judged by an independent reviewer.
+WHO: Written by LeeWay engineering contributor; MUST be executed and judged by an independent reviewer.
 WHERE: tools/Invoke-LceIndependentVerification.ps1
 WHEN: 2026-12-14
 LICENSE: MIT
