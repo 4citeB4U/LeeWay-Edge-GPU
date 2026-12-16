@@ -77,3 +77,80 @@ test('reject cancellation between pages',async()=>{
  async function* stream(){yield {start:0,count:1,keys:Float64Array.of(1),values:Float64Array.of(2)};ctl.abort();yield {start:1,count:1,keys:Float64Array.of(1),values:Float64Array.of(3)};}
  await assert.rejects(attentionReference({query:Float64Array.of(1),pages:stream(),expectedPositions:2,signal:ctl.signal}),/REFERENCE_CANCELLED/);
 });
+
+// Partitioned reference extension: actual worker threads on a hosted runner,
+// not enrolled CPU Matrix resources or production execution.
+import {Worker} from 'node:worker_threads';
+import {attentionPartitionReference,reduceAttentionPartitions} from '../../core/long-context-attention-reference.mjs';
+const moduleUrl=new URL('../../core/long-context-attention-reference.mjs',import.meta.url).href;
+const workerCode=`
+const {parentPort,workerData,threadId}=require('node:worker_threads');
+(async()=>{
+ const {attentionPartitionReference}=await import(workerData.moduleUrl);
+ const {start,count}=workerData,size=4096;
+ const keys=new Float64Array(size),values=new Float64Array(size);
+ async function* pages(){
+   for(let offset=0;offset<count;offset+=size){
+     const n=Math.min(size,count-offset),p=start+offset;
+     for(let j=0;j<n;j++){keys[j]=[-100,0,1,100][(p+j)%4];values[j]=p+j;}
+     yield {start:p,count:n,keys:keys.subarray(0,n),values:values.subarray(0,n)};
+   }
+ }
+ const partial=await attentionPartitionReference({query:Float64Array.of(1),startPosition:start,expectedPositions:count,pages:pages()});
+ parentPort.postMessage({partial,threadId,pageBufferBytes:keys.byteLength+values.byteLength});
+})().catch(e=>{throw e;});`;
+async function runWorker(start,count){
+ const worker=new Worker(workerCode,{eval:true,workerData:{moduleUrl,start,count}});
+ try{return await new Promise((resolve,reject)=>{
+   worker.once('message',resolve);worker.once('error',reject);
+   worker.once('exit',code=>reject(new Error('Worker exited before result: '+code)));
+ });}finally{await worker.terminate();}
+}
+function periodicOracle(n){
+ let denominator=0,numerator=0;
+ for(let residue=0;residue<4;residue++){
+   const count=Math.max(0,Math.floor((n-1-residue)/4)+1),w=Math.exp([-100,0,1,100][residue]-100);
+   denominator+=count*w;
+   numerator+=w*count*(residue+2*(count-1));
+ }
+ return numerator/denominator;
+}
+for(const n of [1_000_000,10_000_000]){
+ test('four actual hosted worker threads reduce '+n+' synthetic positions',async t=>{
+   const started=performance.now(),width=n/4;
+   const result=await Promise.all(Array.from({length:4},(_,i)=>runWorker(i*width,width)));
+   assert.equal(new Set(result.map(x=>x.threadId)).size,4);
+   const reduced=reduceAttentionPartitions({query:Float64Array.of(1),expectedPositions:n,partitions:result.map(x=>x.partial)});
+   close(reduced.output,[periodicOracle(n)]);
+   assert.equal(reduced.positionsProcessed,n);assert.equal(reduced.partitionCount,4);
+   assert.equal(reduced.productionQualified,false);assert.equal(reduced.modelInferenceExecuted,false);
+   assert.ok(result.every(x=>x.pageBufferBytes===65536));
+   t.diagnostic(JSON.stringify({classification:reduced.classification,positions:n,workerThreads:4,
+    pages:result.reduce((a,x)=>a+x.partial.pageCount,0),pageBuffersBytesTotal:result.reduce((a,x)=>a+x.pageBufferBytes,0),
+    elapsedMs:Number((performance.now()-started).toFixed(3)),oracle:periodicOracle(n),observed:reduced.output[0],
+    modelInferenceExecuted:false,productionQualified:false}));
+ });
+}
+test('partition reduction agrees with multidimensional dense oracle',async()=>{
+ const states=[];
+ for(const [start,count] of [[0,5],[5,13],[18,15]]){
+   async function* partPages(){
+     for await(const page of pages(k.slice(start*3,(start+count)*3),v.slice(start*3,(start+count)*3),3,4))yield {...page,start:page.start+start};
+   }
+   states.push(await attentionPartitionReference({query:q,startPosition:start,expectedPositions:count,pages:partPages()}));
+ }
+ close(reduceAttentionPartitions({query:q,expectedPositions:33,partitions:states}).output,dense(q,k,v,1/Math.sqrt(3)));
+});
+async function twoParts(){
+ return Promise.all([0,1].map(start=>attentionPartitionReference({query:Float64Array.of(1),startPosition:start,expectedPositions:1,pages:bad(start)})));
+}
+test('reduction rejects duplicate, reordered, missing and invalid statistics',async()=>{
+ const [a,b]=await twoParts(),run=partitions=>reduceAttentionPartitions({query:Float64Array.of(1),expectedPositions:2,partitions});
+ for(const candidate of [[a,a],[b,a],[a,{...b,query:[2]}],[a,{...b,scale:2}],[a,{...b,denominator:0}],[a,{...b,numerator:[Infinity]}]])
+   assert.throws(()=>run(candidate),/REFERENCE_PARTITION_INVALID/);
+ assert.throws(()=>run([a]),/REFERENCE_INCOMPLETE/);
+});
+test('reduction rejects cancelled execution',async()=>{
+ const partitions=await twoParts(),ctl=new AbortController();ctl.abort();
+ assert.throws(()=>reduceAttentionPartitions({query:Float64Array.of(1),expectedPositions:2,partitions,signal:ctl.signal}),/REFERENCE_CANCELLED/);
+});
