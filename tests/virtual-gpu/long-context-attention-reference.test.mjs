@@ -250,3 +250,33 @@ test('verified page source rejects altered page, manifest, index, length and can
  const ctl=new AbortController();ctl.abort();
  await assert.rejects(scan({signal:ctl.signal}),/PAGE_SOURCE_CANCELLED/);
 });
+
+ 
+// ROBERT: cancellation while a backing read remains unresolved.
+// This regression uses no actual provider, lease, or model inference.
+test('verified page source cancels a stalled backing read without yielding',async()=>{
+ const bytes=Buffer.from(new Float32Array([1,2]).buffer);
+ const manifestBytes=encodeManifest(manifestFor(1,1,1,[{start:0,count:1,sha256:shaBytes(bytes)}]));
+ const ctl=new AbortController();
+ let observedSignal,lateReject,timer,readCalls=0;
+ const reader=verifiedKvPagesReference({manifestBytes,manifestSha256:shaBytes(manifestBytes),signal:ctl.signal,
+   readPage:(_index,entry)=>{
+     readCalls++;
+     observedSignal=entry.signal;
+     queueMicrotask(()=>ctl.abort());
+     return new Promise((_resolve,reject)=>{lateReject=reject;});
+   }});
+ try{
+   const pending=reader.next();
+   const deadline=new Promise((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error('REFERENCE_CANCEL_STALLED')),500);});
+   await assert.rejects(Promise.race([pending,deadline]),/PAGE_SOURCE_CANCELLED/);
+   assert.equal(observedSignal,ctl.signal);
+   assert.equal(readCalls,1);
+   lateReject(new Error('late backing failure'));
+   await new Promise(resolve=>setImmediate(resolve));
+   assert.equal((await reader.next()).done,true);
+ }finally{
+   clearTimeout(timer);
+   lateReject?.(new Error('test cleanup'));
+ }
+});
