@@ -11,11 +11,13 @@ on:
     branches: ['review/directive061-model-session-index-20261216']
     paths:
       - 'sdk/model-session-index-reference.mjs'
+      - 'sdk/inference-provider.mjs'
       - 'tests/virtual-gpu/model-session-index-reference.test.mjs'
       - '.github/workflows/model-session-index-reference.yml'
   pull_request:
     paths:
       - 'sdk/model-session-index-reference.mjs'
+      - 'sdk/inference-provider.mjs'
       - 'tests/virtual-gpu/model-session-index-reference.test.mjs'
       - '.github/workflows/model-session-index-reference.yml'
 permissions:
