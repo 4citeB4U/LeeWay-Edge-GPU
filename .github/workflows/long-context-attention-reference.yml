@@ -1,0 +1,32 @@
+# LEEWAY HEADER — DO NOT REMOVE
+# REGION: LEEWAY.EDGE_GPU.LONG_CONTEXT.REFERENCE.CI
+# TAG: LEEWAY.DIRECTIVE061.P05.ONLINE_ATTENTION_CI.V1
+# WHO: ChatGPT outside support; WHAT: hosted mathematical reference regression
+# WHEN: 2026-12-16; WHERE: existing Edge GPU repository
+# HOW: GitHub-hosted Node tests; WHY: device-independent source verification
+# LICENSE: Existing MIT terms; no production qualification
+name: Long-context attention reference
+on:
+  pull_request:
+    paths:
+      - 'core/long-context-attention-reference.mjs'
+      - 'tests/virtual-gpu/long-context-attention-reference.test.mjs'
+      - '.github/workflows/long-context-attention-reference.yml'
+  push:
+    branches: ['review/directive061-long-context-attention-20261216']
+    paths:
+      - 'core/long-context-attention-reference.mjs'
+      - 'tests/virtual-gpu/long-context-attention-reference.test.mjs'
+      - '.github/workflows/long-context-attention-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/virtual-gpu/long-context-attention-reference.test.mjs
