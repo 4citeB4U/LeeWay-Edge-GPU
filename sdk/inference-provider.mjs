@@ -119,7 +119,8 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
   }
   function principal(client) {
     if (!identity(client?.clientId)) fail('GPU_PROVIDER_AUTHENTICATED_CLIENT_REQUIRED');
-    return Object.freeze({clientId: client.clientId});
+    if (!identity(client.tenantId)) fail('GPU_PROVIDER_AUTHENTICATED_TENANT_REQUIRED');
+    return Object.freeze({clientId: client.clientId,tenantId:client.tenantId});
   }
   async function capabilities() {
     try {
@@ -133,11 +134,9 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
         status: 'UNAVAILABLE', reason: error.code || 'GPU_PROVIDER_READINESS_FAILED', productionAccepted: false};
     }
   }
-  function teamScope(client) {
-    const user=principal(client);
-    if (!identity(client.tenantId)) fail('GPU_PROVIDER_AUTHENTICATED_TENANT_REQUIRED');
-    return Object.freeze({...user,tenantId:client.tenantId});
-  }
+  const teamScope=principal;
+  // Only trusted transport principals can supply these fields. Never request JSON.
+  const scopeKey=user=>JSON.stringify([user.tenantId,user.clientId]);
   async function sessionModel(model) {
     return {modelId:model.modelId,modelSha256:model.plan.modelSha256,tokenizerSha256:model.plan.tokenizerSha256,
       implementationSha256:model.plan.implementationSha256,planSha256:await model.planHash};
@@ -167,9 +166,13 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
     if (signal?.aborted) fail('GPU_PROVIDER_CANCELLED');
     const approved = await requireReady();
     if (!approved.models.has(request.modelId)) fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
-    if (!clients.has(user.clientId) && clients.size >= 1024) fail('GPU_PROVIDER_CLIENT_LIMIT');
-    clients.set(user.clientId, {modelId: request.modelId, sessionId: crypto.randomUUID()});
-    return {modelId: request.modelId, activeModel: request.modelId, sessionId: clients.get(user.clientId).sessionId, backend: 'LEEWAY_GPU',
+    const key=scopeKey(user);
+    for(const [k,v] of clients)if(v.expiresAtMs<=clock())clients.delete(k);
+    if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
+    if(approved.expiresAtMs<=clock())fail('GPU_PROVIDER_QUALIFICATION_SUBJECT_INVALID');
+    if (!clients.has(key) && clients.size >= 1024) fail('GPU_PROVIDER_CLIENT_LIMIT');
+    clients.set(key, {modelId: request.modelId, sessionId: crypto.randomUUID(),qualificationId:approved.receiptId,expiresAtMs:approved.expiresAtMs});
+    return {modelId: request.modelId, activeModel: request.modelId, sessionId: clients.get(key).sessionId, backend: 'LEEWAY_GPU',
       activation: 'SELECTED_NO_MODEL_EXECUTION', serviceId: LEEWAY_GPU_PRODUCT.serviceId};
   }
   async function generate(request, {client, signal} = {}) {
@@ -180,7 +183,8 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
       fail('GPU_PROVIDER_GENERATION_INVALID');
     const teamMode=request.parentTurnId!==undefined;
     const scope=teamMode?teamScope(client):user;
-    const selected = teamMode?null:clients.get(user.clientId);
+    const key=scopeKey(user);
+    const selected = teamMode?null:clients.get(key);
     if (!teamMode&&(!selected || selected.modelId !== request.modelId)) fail('GPU_PROVIDER_MODEL_NOT_ACTIVE');
     const approved = await requireReady();
     const model = approved.models.get(request.modelId);
@@ -200,7 +204,7 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
       const identity=await sessionModel(model);
       verifySelection=()=>teamSessions.resolve({scope,sessionId,model:identity,qualificationId:approved.receiptId,parentTurnId:request.parentTurnId});
     }else{
-      verifySelection=()=>{if(clients.get(user.clientId)!==selected)fail('GPU_PROVIDER_SESSION_MISMATCH');};
+      verifySelection=()=>{if(clients.get(key)!==selected||selected.expiresAtMs<=clock()||selected.qualificationId!==approved.receiptId)fail('GPU_PROVIDER_SESSION_MISMATCH');};
     }
     verifySelection();
     const binding = await bindClient(scope);
@@ -229,6 +233,8 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
     const modelGraphTimings=validateModelGraphTimings(result.modelGraphTimings,
       {promptTokens:inputTokens.length,visibleOutputTokens:result.outputIds.length});
     const performanceTelemetry=validatePerformanceTelemetry(result.performanceTelemetry);
+    if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
+    verifySelection();
     return {serviceId: LEEWAY_GPU_PRODUCT.serviceId, modelId: request.modelId, backend: 'LEEWAY_GPU',
       requestId, sessionId, text: model.tokenizer.decode(result.outputIds), executionBinding: {...executionBinding},
       execution: result.execution, modelGraphTimings, performanceTelemetry, canonicalReceiptIssued: true};
