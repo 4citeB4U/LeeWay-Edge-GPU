@@ -10,12 +10,14 @@ on:
   pull_request:
     paths:
       - 'core/long-context-attention-reference.mjs'
+      - 'core/long-context-page-source-reference.mjs'
       - 'tests/virtual-gpu/long-context-attention-reference.test.mjs'
       - '.github/workflows/long-context-attention-reference.yml'
   push:
-    branches: ['review/directive061-long-context-attention-20261216']
+    branches: ['review/directive061-long-context-attention-20261216', 'robert/p05-kv-cancellation-review-20261216']
     paths:
       - 'core/long-context-attention-reference.mjs'
+      - 'core/long-context-page-source-reference.mjs'
       - 'tests/virtual-gpu/long-context-attention-reference.test.mjs'
       - '.github/workflows/long-context-attention-reference.yml'
 permissions:
