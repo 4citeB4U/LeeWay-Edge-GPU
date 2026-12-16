@@ -35,7 +35,7 @@ async function currentProvider({execute}={}){
      throw new Error('DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION');}});
  return {provider,dispatch};
 }
-const principal=clientId=>({client:{clientId}});
+const principal=clientId=>({client:{clientId,tenantId:'fixture-tenant'}});
 const request=(modelId,sessionId)=>({modelId,prompt:'a',maxNewTokens:1,sessionId});
 test('legacy selection remains single-model; team API is separate and explicit',async()=>{
  const {provider,dispatch}=await currentProvider(),client=principal('fixture-client');
@@ -137,7 +137,7 @@ test('original provider candidate activates two independent qualified sessions a
 });
 test('team activation fails closed without authenticated tenant or qualified complete selection',async()=>{
  const {provider,dispatch}=await currentProvider();
- await assert.rejects(provider.activateTeam(teamRequest,principal('fixture-client')),/AUTHENTICATED_TENANT_REQUIRED/);
+ await assert.rejects(provider.activateTeam(teamRequest,{client:{clientId:'fixture-client'}}),/AUTHENTICATED_TENANT_REQUIRED/);
  await assert.rejects(provider.activateTeam({...teamRequest,modelIds:['fixture-0','missing-model']},teamClient),/MODEL_NOT_QUALIFIED/);
  await assert.rejects(provider.activateTeam({...teamRequest,modelIds:['fixture-0','fixture-0']},teamClient),/TEAM_INVALID/);
  assert.equal(dispatch.length,0);
@@ -166,4 +166,19 @@ test('revocation and cancellation prevent stale team output',async()=>{
  await assert.rejects(provider.generate(teamGenerate(session),teamClient),/SESSION_INDEX_SCOPE_MISMATCH/);
  const ctl=new AbortController();ctl.abort();
  await assert.rejects(provider.activateTeam(teamRequest,{...teamClient,signal:ctl.signal}),/GPU_PROVIDER_CANCELLED/);
+});
+
+test('single-model selection requires tenant and isolates same client across tenants',async()=>{
+ const {provider,dispatch}=await currentProvider(),a=principal('shared-client'),b={client:{clientId:'shared-client',tenantId:'tenant-b'}};
+ await assert.rejects(provider.activateModel({modelId:'fixture-0'},{client:{clientId:'shared-client'}}),/AUTHENTICATED_TENANT_REQUIRED/);
+ const sa=await provider.activateModel({modelId:'fixture-0'},a);
+ await assert.rejects(provider.generate(request('fixture-0',sa.sessionId),b),/MODEL_NOT_ACTIVE/);
+ const sb=await provider.activateModel({modelId:'fixture-0'},b);
+ assert.notEqual(sa.sessionId,sb.sessionId);
+ await assert.rejects(provider.generate(request('fixture-0',sa.sessionId),b),/SESSION_MISMATCH/);
+ await assert.rejects(provider.generate(request('fixture-0',sa.sessionId),{client:{clientId:'shared-client'}}),/AUTHENTICATED_TENANT_REQUIRED/);
+ assert.equal(dispatch.length,0);
+ await assert.rejects(provider.generate(request('fixture-0',sa.sessionId),a),/DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION/);
+ await assert.rejects(provider.generate(request('fixture-0',sb.sessionId),b),/DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION/);
+ assert.deepEqual(dispatch.map(x=>x.sessionId),[sa.sessionId,sb.sessionId]);
 });
