@@ -1,4 +1,5 @@
 /*
+ROBERT — outside ChatGPT support; bounded cancellation review, 2026-12-16.
 LEEWAY HEADER — DO NOT REMOVE
 REGION: LEEWAY.EDGE_GPU.LONG_CONTEXT.PAGE_SOURCE.REFERENCE
 TAG: LEEWAY.DIRECTIVE061.P05.VERIFIED_KV_PAGES.V1
@@ -45,7 +46,26 @@ export async function* verifiedKvPagesReference({manifestBytes,manifestSha256,re
   for(let index=0;index<pages.length;index++){
     abort();
     const entry=pages[index],elements=entry.count*dimension;
-    const source=await readPage(index,{...entry,expectedBytes:elements*8});
+    // Cancellation stops this consumer's wait, not necessarily the provider's I/O.
+    // The original provider must independently confirm cancellation and lease release.
+    const read=()=>{abort();return readPage(index,{...entry,expectedBytes:elements*8,signal});};
+    let source;
+    if(signal){
+      let onAbort;
+      try{
+        source=await new Promise((resolve,reject)=>{
+          onAbort=()=>reject(new Error('PAGE_SOURCE_CANCELLED'));
+          signal.addEventListener('abort',onAbort,{once:true});
+          if(signal.aborted){onAbort();return;}
+          // Keep rejection handling attached even if the provider settles after abort.
+          Promise.resolve().then(read).then(resolve,reject);
+        });
+      }finally{
+        if(onAbort)signal.removeEventListener('abort',onAbort);
+      }
+    }else{
+      source=await read();
+    }
     abort();
     if(!(source instanceof Uint8Array)||source.byteLength!==elements*8)fail('PAGE_SOURCE_BYTE_LENGTH_INVALID');
     // Own a stable bounded snapshot across asynchronous digest validation.
