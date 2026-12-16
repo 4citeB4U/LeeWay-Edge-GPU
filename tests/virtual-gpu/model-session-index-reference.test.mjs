@@ -16,7 +16,7 @@ import {canonicalGpuSigningBytes} from '../../sdk/signing-json.mjs';
 import {inferenceHash} from '../../core/inference-contract.mjs';
 import {syntheticModelPlan} from '../fixtures/portable-model-plan.mjs';
 
-async function currentProvider(){
+async function currentProvider({execute}={}){
  const models=Array.from({length:2},(_,i)=>({modelId:'fixture-'+i,plan:{...syntheticModelPlan(),modelSha256:String(i+1).repeat(64)}}));
  const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
  const body={serviceId:'leeway.gpu.service',deviceId:'diagnostic-device',platform:'LINUX',
@@ -31,27 +31,28 @@ async function currentProvider(){
    bindingProvider:{readiness:async()=>({state:'BOUND'}),forClient:async client=>({fixtureOnly:true,client})},
    deviceProvider:{getDevice:async()=>({fixtureOnly:true})},
    executeModel:async input=>{dispatch.push({sessionId:input.sessionId,modelSha256:input.plan.modelSha256});
+     if(execute)return execute(input);
      throw new Error('DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION');}});
  return {provider,dispatch};
 }
 const principal=clientId=>({client:{clientId}});
 const request=(modelId,sessionId)=>({modelId,prompt:'a',maxNewTokens:1,sessionId});
-test('current original provider reproduces one-client activation eviction',async t=>{
+test('legacy selection remains single-model; team API is separate and explicit',async()=>{
  const {provider,dispatch}=await currentProvider(),client=principal('fixture-client');
- await provider.activateModel({modelId:'fixture-0'},client);
- await provider.activateModel({modelId:'fixture-1'},client);
- await assert.rejects(provider.generate(request('fixture-0','diagnostic-session'),client),/GPU_PROVIDER_MODEL_NOT_ACTIVE/);
- await assert.rejects(provider.generate(request('fixture-1','diagnostic-session'),client),/DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION/);
+ const a=await provider.activateModel({modelId:'fixture-0'},client);
+ const b=await provider.activateModel({modelId:'fixture-1'},client);
+ await assert.rejects(provider.generate(request('fixture-0',a.sessionId),client),/GPU_PROVIDER_MODEL_NOT_ACTIVE/);
+ await assert.rejects(provider.generate(request('fixture-1',b.sessionId),client),/DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION/);
  assert.equal(dispatch.length,1);
- t.diagnostic('CURRENT_LIMIT_REPRODUCED: second model activation evicts first for same client');
 });
-test('current original provider forwards caller-selected session before deeper execution boundary',async t=>{
+test('legacy activation returns provider-issued session and rejects caller-supplied mismatch before executor',async()=>{
  const {provider,dispatch}=await currentProvider(),client=principal('fixture-client');
  const selected=await provider.activateModel({modelId:'fixture-0'},client);
- assert.equal(selected.sessionId,undefined);
- await assert.rejects(provider.generate(request('fixture-0','caller-chosen-session'),client),/DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION/);
- assert.equal(dispatch[0].sessionId,'caller-chosen-session');
- t.diagnostic('CURRENT_LIMIT_REPRODUCED: provider activation does not return its internal session; caller value reaches executor boundary; deeper admission NOT TESTED');
+ assert.equal(typeof selected.sessionId,'string');
+ await assert.rejects(provider.generate(request('fixture-0','caller-chosen-session'),client),/GPU_PROVIDER_SESSION_MISMATCH/);
+ assert.equal(dispatch.length,0);
+ await assert.rejects(provider.generate(request('fixture-0',selected.sessionId),client),/DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION/);
+ assert.equal(dispatch[0].sessionId,selected.sessionId);
 });
 const model=i=>({modelId:'model-'+i,modelSha256:'1'.repeat(64),tokenizerSha256:'2'.repeat(64),
  implementationSha256:'3'.repeat(64),planSha256:'4'.repeat(64)});
@@ -111,4 +112,58 @@ test('parallel independent session lookups retain their model identities',async(
  }));
  assert.equal(peak,6);assert.deepEqual(result,models.map(m=>m.modelId));
  // Overlap is asynchronous reference lookup only, not model execution.
+});
+
+const teamClient={client:{clientId:'fixture-client',tenantId:'fixture-tenant'}};
+const teamRequest={modelIds:['fixture-0','fixture-1'],parentTurnId:'fixture-turn'};
+const teamGenerate=(s,overrides={})=>({...request(s.modelId,s.sessionId),parentTurnId:teamRequest.parentTurnId,...overrides});
+test('original provider candidate activates two independent qualified sessions and dispatches both concurrently to existing executor boundary',async t=>{
+ let active=0,peak=0,release;
+ const barrier=new Promise(resolve=>{release=resolve;});
+ const {provider,dispatch}=await currentProvider({execute:async()=>{
+   active++;peak=Math.max(active,peak);if(active===2)release();
+   let timer;try{await Promise.race([barrier,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('TEAM_OVERLAP_NOT_OBSERVED')),1000);})]);}
+   finally{clearTimeout(timer);active--;}
+   throw new Error('DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION');
+ }});
+ const team=await provider.activateTeam(teamRequest,teamClient);
+ assert.equal(team.activation,'SELECTED_NO_MODEL_EXECUTION');assert.equal(team.productionAccepted,false);
+ assert.equal(new Set(team.sessions.map(s=>s.sessionId)).size,2);
+ const results=await Promise.allSettled(team.sessions.map(s=>provider.generate(teamGenerate(s),teamClient)));
+ assert.ok(results.every(r=>r.status==='rejected'&&r.reason.message==='DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION'));
+ assert.equal(peak,2);assert.equal(dispatch.length,2);
+ assert.deepEqual(dispatch.map(s=>s.sessionId).sort(),team.sessions.map(s=>s.sessionId).sort());
+ t.diagnostic('Two provider-issued model sessions reached overlapping synthetic executor calls. Real model inference NOT_EXECUTED.');
+});
+test('team activation fails closed without authenticated tenant or qualified complete selection',async()=>{
+ const {provider,dispatch}=await currentProvider();
+ await assert.rejects(provider.activateTeam(teamRequest,principal('fixture-client')),/AUTHENTICATED_TENANT_REQUIRED/);
+ await assert.rejects(provider.activateTeam({...teamRequest,modelIds:['fixture-0','missing-model']},teamClient),/MODEL_NOT_QUALIFIED/);
+ await assert.rejects(provider.activateTeam({...teamRequest,modelIds:['fixture-0','fixture-0']},teamClient),/TEAM_INVALID/);
+ assert.equal(dispatch.length,0);
+});
+test('team generation rejects wrong tenant, client, model, turn or session and preserves valid member',async()=>{
+ const {provider,dispatch}=await currentProvider(),{sessions:[a,b]}=await provider.activateTeam(teamRequest,teamClient);
+ for(const [req,client] of [
+  [teamGenerate(a),{client:{...teamClient.client,tenantId:'other-tenant'}}],
+  [teamGenerate(a),{client:{...teamClient.client,clientId:'other-client'}}],
+  [teamGenerate(a,{modelId:b.modelId}),teamClient],
+  [teamGenerate(a,{parentTurnId:'other-turn'}),teamClient],
+  [teamGenerate(a,{sessionId:'invented-session'}),teamClient]]){
+   await assert.rejects(provider.generate(req,client),/SESSION_INDEX_SCOPE_MISMATCH/);
+ }
+ assert.equal(dispatch.length,0);
+ await assert.rejects(provider.generate(teamGenerate(b),teamClient),/DIAGNOSTIC_STOP_BEFORE_MODEL_EXECUTION/);
+ assert.equal(dispatch.length,1);
+});
+test('revocation and cancellation prevent stale team output',async()=>{
+ let provider,session;
+ const f=await currentProvider({execute:async()=>{provider.revokeTeamSession({sessionId:session.sessionId},teamClient);return {};}});
+ provider=f.provider;
+ session=(await provider.activateTeam(teamRequest,teamClient)).sessions[0];
+ await assert.rejects(provider.generate(teamGenerate(session),teamClient),/SESSION_INDEX_SCOPE_MISMATCH/);
+ assert.equal(f.dispatch.length,1);
+ await assert.rejects(provider.generate(teamGenerate(session),teamClient),/SESSION_INDEX_SCOPE_MISMATCH/);
+ const ctl=new AbortController();ctl.abort();
+ await assert.rejects(provider.activateTeam(teamRequest,{...teamClient,signal:ctl.signal}),/GPU_PROVIDER_CANCELLED/);
 });
