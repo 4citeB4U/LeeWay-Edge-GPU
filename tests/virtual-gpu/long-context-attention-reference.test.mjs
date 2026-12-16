@@ -202,12 +202,38 @@ test('one million 128-dimensional FP32 K/V positions persisted and read by fresh
      const {verifiedKvPagesReference}=await import(pageUrl);
      const {attentionReference}=await import(attentionUrl);
      const query=Float64Array.from({length:128},(_,i)=>i%2===0?1:-1);
+     // ROBERT: interrupt a real file-backed million-position scan midway,
+     // then start a fresh verified scan from the same manifest. This is not a durable resume.
+     const ctl=new AbortController();
+     const manifestBytes=await readFile(join(dir,'manifest.json'));
+     let interruptedBytes=0,interruptedReads=0,lateReject;
+     const interruptedPages=verifiedKvPagesReference({manifestBytes,manifestSha256,signal:ctl.signal,
+       readPage:async (index,entry)=>{
+         const b=await readFile(join(dir,'page-'+index+'.bin'));
+         interruptedReads++;interruptedBytes+=b.byteLength;
+         if(index===122){
+           if(entry.signal!==ctl.signal)throw new Error('SIGNAL_NOT_PROPAGATED');
+           queueMicrotask(()=>ctl.abort());
+           return new Promise((_resolve,reject)=>{lateReject=reject;});
+         }
+         return b;
+       }});
+     let interruptedOutput=false,interruptedCode;
+     try{
+       await attentionReference({query,pages:interruptedPages,expectedPositions:1000000,scale:1,signal:ctl.signal});
+       interruptedOutput=true;
+     }catch(e){interruptedCode=e.message;}
+     if(interruptedCode!=='PAGE_SOURCE_CANCELLED'||interruptedOutput||interruptedReads!==123)
+       throw new Error('MILLION_POSITION_INTERRUPTION_FAILED: '+interruptedCode);
+     lateReject(new Error('late backing failure'));
+     await new Promise(resolve=>setImmediate(resolve));
+     if(!(await interruptedPages.next()).done)throw new Error('INTERRUPTED_READER_NOT_CLOSED');
      let bytesRead=0;
      const pages=verifiedKvPagesReference({manifestBytes:await readFile(join(dir,'manifest.json')),manifestSha256,
        readPage:async index=>{const b=await readFile(join(dir,'page-'+index+'.bin'));bytesRead+=b.byteLength;return b;}});
      const begin=performance.now();
      const result=await attentionReference({query,pages,expectedPositions:1000000,scale:1});
-     console.log(JSON.stringify({pid:process.pid,bytesRead,readAndAttentionMs:performance.now()-begin,...result}));
+     console.log(JSON.stringify({pid:process.pid,bytesRead,readAndAttentionMs:performance.now()-begin,interruptedBytes,interruptedReads,interruptedCode,interruptedOutput,...result}));
    `;
    const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',childCode,dir,manifestSha256,pageModuleUrl,moduleUrl],{timeout:180000,maxBuffer:1024*1024});
    const result=JSON.parse(stdout.trim());
@@ -224,11 +250,15 @@ test('one million 128-dimensional FP32 K/V positions persisted and read by fresh
    assert.notEqual(result.pid,process.pid);assert.equal(result.positionsProcessed,n);
    assert.equal(written,1_024_000_000);assert.equal(result.bytesRead,written);
    assert.equal(result.pageCount,Math.ceil(n/size));assert.equal(result.largestPagePositions,size);
+   assert.equal(result.interruptedReads,123);assert.equal(result.interruptedBytes,123*size*d*8);
+   assert.equal(result.interruptedCode,'PAGE_SOURCE_CANCELLED');assert.equal(result.interruptedOutput,false);
    assert.equal(result.accumulatorBytes,1024);assert.equal(result.modelInferenceExecuted,false);
    t.diagnostic(JSON.stringify({classification:'HOST_FILE_BACKED_SINGLE_HEAD_REFERENCE_ONLY',
      positions:n,dimension:d,pages:entries.length,bytesWritten:written,bytesRead:result.bytesRead,
      maxPageBytes,accumulatorBytes:result.accumulatorBytes,manifestSha256,
      separateProcess:true,writeMs:Number(writeMs.toFixed(3)),readAndAttentionMs:Number(result.readAndAttentionMs.toFixed(3)),
+     interruptedReads:result.interruptedReads,interruptedBytes:result.interruptedBytes,interruptedCode:result.interruptedCode,
+     interruptedOutput:result.interruptedOutput,freshFullScanVerified:true,
      maxAbsoluteError:Math.max(...result.output.map((x,i)=>Math.abs(x-oracle[i]))),
      markerPosition,oracleFirst:oracle[0],observedFirst:result.output[0],
      modelInferenceExecuted:false,productionQualified:false}));
@@ -249,4 +279,34 @@ test('verified page source rejects altered page, manifest, index, length and can
  await assert.rejects(scan({manifestBytes:badIndex,manifestSha256:shaBytes(badIndex)}),/PAGE_SOURCE_PAGE_INDEX_INVALID/);
  const ctl=new AbortController();ctl.abort();
  await assert.rejects(scan({signal:ctl.signal}),/PAGE_SOURCE_CANCELLED/);
+});
+
+ 
+// ROBERT: cancellation while a backing read remains unresolved.
+// This regression uses no actual provider, lease, or model inference.
+test('verified page source cancels a stalled backing read without yielding',async()=>{
+ const bytes=Buffer.from(new Float32Array([1,2]).buffer);
+ const manifestBytes=encodeManifest(manifestFor(1,1,1,[{start:0,count:1,sha256:shaBytes(bytes)}]));
+ const ctl=new AbortController();
+ let observedSignal,lateReject,timer,readCalls=0;
+ const reader=verifiedKvPagesReference({manifestBytes,manifestSha256:shaBytes(manifestBytes),signal:ctl.signal,
+   readPage:(_index,entry)=>{
+     readCalls++;
+     observedSignal=entry.signal;
+     queueMicrotask(()=>ctl.abort());
+     return new Promise((_resolve,reject)=>{lateReject=reject;});
+   }});
+ try{
+   const pending=reader.next();
+   const deadline=new Promise((_resolve,reject)=>{timer=setTimeout(()=>reject(new Error('REFERENCE_CANCEL_STALLED')),500);});
+   await assert.rejects(Promise.race([pending,deadline]),/PAGE_SOURCE_CANCELLED/);
+   assert.equal(observedSignal,ctl.signal);
+   assert.equal(readCalls,1);
+   lateReject(new Error('late backing failure'));
+   await new Promise(resolve=>setImmediate(resolve));
+   assert.equal((await reader.next()).done,true);
+ }finally{
+   clearTimeout(timer);
+   lateReject?.(new Error('test cleanup'));
+ }
 });
