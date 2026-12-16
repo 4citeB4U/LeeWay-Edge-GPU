@@ -154,3 +154,99 @@ test('reduction rejects cancelled execution',async()=>{
  const partitions=await twoParts(),ctl=new AbortController();ctl.abort();
  assert.throws(()=>reduceAttentionPartitions({query:Float64Array.of(1),expectedPositions:2,partitions,signal:ctl.signal}),/REFERENCE_CANCELLED/);
 });
+
+// Host filesystem fixture: actual byte storage and fresh-process readback.
+// Not canonical Storage Matrix, LDWMD or trained-model K/V.
+import {mkdtemp,writeFile,readFile,rm,open} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {verifiedKvPagesReference} from '../../core/long-context-page-source-reference.mjs';
+const shaBytes=b=>createHash('sha256').update(b).digest('hex');
+const pageModuleUrl=new URL('../../core/long-context-page-source-reference.mjs',import.meta.url).href;
+const manifestFor=(dimension,expectedPositions,pagePositions,pages)=>({schema:'leeway.gpu.kv-page-reference.v1',encoding:'FP32_LE_K_THEN_V',dimension,expectedPositions,pagePositions,pages});
+const encodeManifest=m=>Buffer.from(JSON.stringify(m));
+const markerPosition=543210;
+test('one million 128-dimensional FP32 K/V positions persisted and read by fresh process', {timeout:240000}, async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'leeway-reference-kv-'));
+ try{
+   const started=performance.now(),n=1_000_000,d=128,size=4096,entries=[];
+   let written=0,maxPageBytes=0;
+   for(let start=0;start<n;start+=size){
+     const count=Math.min(size,n-start),elements=count*d;
+     const floats=new Float32Array(elements*2);
+     for(let i=0;i<count;i++){
+       const pos=start+i,score=pos===markerPosition?20:(pos%8)-4;
+       for(let j=0;j<d;j++){
+         floats[i*d+j]=(j%2===0?1:-1)*score/d;
+         floats[elements+i*d+j]=pos+j/8;
+       }
+     }
+     const bytes=Buffer.from(floats.buffer);
+     const f=await open(join(dir,'page-'+entries.length+'.bin'),'wx');
+     try{await f.writeFile(bytes);await f.sync();}finally{await f.close();}
+     entries.push({start,count,sha256:shaBytes(bytes)});
+     written+=bytes.byteLength;maxPageBytes=Math.max(maxPageBytes,bytes.byteLength);
+   }
+   const manifestBytes=encodeManifest(manifestFor(d,n,size,entries)),manifestSha256=shaBytes(manifestBytes);
+   const mf=await open(join(dir,'manifest.json'),'wx');
+   try{await mf.writeFile(manifestBytes);await mf.sync();}finally{await mf.close();}
+   const writeMs=performance.now()-started;
+   const childCode=`
+     import {readFile} from 'node:fs/promises';
+     import {join} from 'node:path';
+     import {performance} from 'node:perf_hooks';
+     const [dir,manifestSha256,pageUrl,attentionUrl]=process.argv.slice(1);
+     const {verifiedKvPagesReference}=await import(pageUrl);
+     const {attentionReference}=await import(attentionUrl);
+     const query=Float64Array.from({length:128},(_,i)=>i%2===0?1:-1);
+     let bytesRead=0;
+     const pages=verifiedKvPagesReference({manifestBytes:await readFile(join(dir,'manifest.json')),manifestSha256,
+       readPage:async index=>{const b=await readFile(join(dir,'page-'+index+'.bin'));bytesRead+=b.byteLength;return b;}});
+     const begin=performance.now();
+     const result=await attentionReference({query,pages,expectedPositions:1000000,scale:1});
+     console.log(JSON.stringify({pid:process.pid,bytesRead,readAndAttentionMs:performance.now()-begin,...result}));
+   `;
+   const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',childCode,dir,manifestSha256,pageModuleUrl,moduleUrl],{timeout:180000,maxBuffer:1024*1024});
+   const result=JSON.parse(stdout.trim());
+   // Independent closed-form oracle: aggregate each periodic residue, then replace one score.
+   let denominator=0,numerator=0;
+   for(let r=0;r<8;r++){
+     const count=Math.floor((n-1-r)/8)+1,w=Math.exp(r-4-20);
+     denominator+=count*w;numerator+=w*count*(r+4*(count-1));
+   }
+   const delta=1-Math.exp(markerPosition%8-4-20);
+   denominator+=delta;numerator+=delta*markerPosition;
+   const oracle=Array.from({length:d},(_,j)=>numerator/denominator+j/8);
+   close(result.output,oracle,1e-9);
+   assert.notEqual(result.pid,process.pid);assert.equal(result.positionsProcessed,n);
+   assert.equal(written,1_024_000_000);assert.equal(result.bytesRead,written);
+   assert.equal(result.pageCount,Math.ceil(n/size));assert.equal(result.largestPagePositions,size);
+   assert.equal(result.accumulatorBytes,1024);assert.equal(result.modelInferenceExecuted,false);
+   t.diagnostic(JSON.stringify({classification:'HOST_FILE_BACKED_SINGLE_HEAD_REFERENCE_ONLY',
+     positions:n,dimension:d,pages:entries.length,bytesWritten:written,bytesRead:result.bytesRead,
+     maxPageBytes,accumulatorBytes:result.accumulatorBytes,manifestSha256,
+     separateProcess:true,writeMs:Number(writeMs.toFixed(3)),readAndAttentionMs:Number(result.readAndAttentionMs.toFixed(3)),
+     maxAbsoluteError:Math.max(...result.output.map((x,i)=>Math.abs(x-oracle[i]))),
+     markerPosition,oracleFirst:oracle[0],observedFirst:result.output[0],
+     modelInferenceExecuted:false,productionQualified:false}));
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('verified page source rejects altered page, manifest, index, length and cancellation',async()=>{
+ const page=Buffer.from(new Float32Array([1,2,3,4]).buffer);
+ const manifest=manifestFor(1,2,2,[{start:0,count:2,sha256:shaBytes(page)}]);
+ const bytes=encodeManifest(manifest),manifestSha256=shaBytes(bytes);
+ const scan=(options={})=>attentionReference({query:Float64Array.of(1),expectedPositions:2,
+   pages:verifiedKvPagesReference({manifestBytes:bytes,manifestSha256,readPage:async()=>page,...options})});
+ const ok=await scan();close(ok.output,dense([1],[1,2],[3,4],1));
+ await assert.rejects(scan({manifestSha256:'0'.repeat(64)}),/PAGE_SOURCE_MANIFEST_HASH_MISMATCH/);
+ const altered=Buffer.from(page);altered[0]^=1;
+ await assert.rejects(scan({readPage:async()=>altered}),/PAGE_SOURCE_PAGE_HASH_MISMATCH/);
+ await assert.rejects(scan({readPage:async()=>page.subarray(0,-1)}),/PAGE_SOURCE_BYTE_LENGTH_INVALID/);
+ const badIndex=encodeManifest({...manifest,pages:[{...manifest.pages[0],start:1}]});
+ await assert.rejects(scan({manifestBytes:badIndex,manifestSha256:shaBytes(badIndex)}),/PAGE_SOURCE_PAGE_INDEX_INVALID/);
+ const ctl=new AbortController();ctl.abort();
+ await assert.rejects(scan({signal:ctl.signal}),/PAGE_SOURCE_CANCELLED/);
+});
