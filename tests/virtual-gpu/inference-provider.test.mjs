@@ -53,7 +53,7 @@ async function fixture({readiness = 'BOUND', qualificationChange, resultChange, 
     }});
   return {provider, principalCalls, modelPlan, calls: () => calls};
 }
-const options = {client: {clientId: 'registered-client'}};
+const options = {client: {clientId: 'registered-client', tenantId: 'fixture-tenant'}};
 const activate = f => f.provider.activateModel({modelId: 'fixture-model'}, options);
 const generate = (f, extra = {}, opts = options) => f.provider.generate({modelId: 'fixture-model', prompt: 'a', maxNewTokens: 1, ...extra}, opts);
 
@@ -106,13 +106,13 @@ test('authenticated client selection reaches existing graph and carries final au
   assert.equal(answer.performanceTelemetry.trackedBufferPeakBytes,12288);
   assert.equal(answer.performanceTelemetry.kvCachePositionsProcessed,answer.modelGraphTimings.promptTokens);
   assert.equal(answer.canonicalReceiptIssued, true); assert.equal(f.calls(), 1);
-  assert.deepEqual(f.principalCalls, [{clientId: 'registered-client'}]);
+  assert.deepEqual(f.principalCalls, [{clientId: 'registered-client', tenantId: 'fixture-tenant'}]);
 });
 test('client sessions persist across requests and remain isolated across clients', async () => {
   const f = await fixture(); await activate(f);
   const first = await generate(f), second = await generate(f);
   assert.equal(first.sessionId, second.sessionId); assert.notEqual(first.requestId, second.requestId);
-  const other = {client: {clientId: 'other-client'}};
+  const other = {client: {clientId: 'other-client', tenantId: 'fixture-tenant'}};
   await f.provider.activateModel({modelId: 'fixture-model'}, other);
   const third = await generate(f, {}, other); assert.notEqual(first.sessionId, third.sessionId);
 });
@@ -155,7 +155,7 @@ test('raw performance telemetry must be complete, bounded by the admitted buffer
 });
 test('one client cannot generate through another client activation', async () => {
   const f = await fixture(); await activate(f);
-  await assert.rejects(generate(f, {}, {client: {clientId: 'stranger'}}), /MODEL_NOT_ACTIVE/);
+  await assert.rejects(generate(f, {}, {client: {clientId: 'stranger', tenantId: 'fixture-tenant'}}), /MODEL_NOT_ACTIVE/);
   assert.equal(f.calls(), 0);
 });
 test('request cancellation withholds even an executor fixture that ignores cancellation', async () => {

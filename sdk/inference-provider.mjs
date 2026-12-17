@@ -13,6 +13,7 @@ import {GgufTokenizer} from './gguf-tokenizer.mjs';
 import {inspectTransformerPlan, runModel} from '../core/transformer-inference.mjs';
 import {inferenceHash, isSha256, snapshotInferenceRequest} from '../core/inference-contract.mjs';
 import {canonicalGpuSigningBytes} from './signing-json.mjs';
+import {createModelSessionIndexReference} from './model-session-index-reference.mjs';
 
 const identity = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(value);
 const fail = code => { throw Object.assign(new Error(code), {code}); };
@@ -67,6 +68,8 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
   if (!identity(deviceId) || !Array.isArray(models) || models.length > 128 || typeof executeModel !== 'function')
     fail('GPU_PROVIDER_STARTUP_INVALID');
   const catalog = new Map(), clients = new Map();
+  // Creator-directed candidate: tenant/turn-scoped model selection, not execution admission.
+  const teamSessions = createModelSessionIndexReference({clock,newId:()=>crypto.randomUUID()});
   for (const model of models) {
     if (!identity(model.modelId) || catalog.has(model.modelId)) fail('GPU_PROVIDER_MODEL_ID_INVALID');
     const plan = structuredClone(model.plan);
@@ -105,7 +108,7 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
           item.planSha256 !== await model.planHash) fail('GPU_PROVIDER_QUALIFICATION_MODEL_MISMATCH');
       admitted.set(item.modelId, model);
     }
-    return {models: admitted, receiptId: body.receiptId};
+    return {models: admitted, receiptId: body.receiptId, expiresAtMs: body.expiresAtMs};
   }
 
   async function requireReady() {
@@ -116,7 +119,8 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
   }
   function principal(client) {
     if (!identity(client?.clientId)) fail('GPU_PROVIDER_AUTHENTICATED_CLIENT_REQUIRED');
-    return Object.freeze({clientId: client.clientId});
+    if (!identity(client.tenantId)) fail('GPU_PROVIDER_AUTHENTICATED_TENANT_REQUIRED');
+    return Object.freeze({clientId: client.clientId,tenantId:client.tenantId});
   }
   async function capabilities() {
     try {
@@ -130,46 +134,93 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
         status: 'UNAVAILABLE', reason: error.code || 'GPU_PROVIDER_READINESS_FAILED', productionAccepted: false};
     }
   }
+  const teamScope=principal;
+  // Only trusted transport principals can supply these fields. Never request JSON.
+  const scopeKey=user=>JSON.stringify([user.tenantId,user.clientId]);
+  async function sessionModel(model) {
+    return {modelId:model.modelId,modelSha256:model.plan.modelSha256,tokenizerSha256:model.plan.tokenizerSha256,
+      implementationSha256:model.plan.implementationSha256,planSha256:await model.planHash};
+  }
+  // Trusted SDK boundary. The existing HTTP and Model Hub owners must wire this
+  // explicitly. Selection does not reserve CPU/GPU resources or authorize inference.
+  async function activateTeam(request, {client,signal}={}) {
+    const scope=teamScope(client);
+    if(!request||Object.keys(request).some(k=>!['modelIds','parentTurnId'].includes(k))||
+      !identity(request.parentTurnId)||!Array.isArray(request.modelIds)||request.modelIds.length<1||request.modelIds.length>128||
+      !request.modelIds.every(identity)||new Set(request.modelIds).size!==request.modelIds.length)fail('GPU_PROVIDER_TEAM_INVALID');
+    const modelIds=[...request.modelIds],parentTurnId=request.parentTurnId;
+    if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
+    const approved=await requireReady();
+    if(!modelIds.every(id=>approved.models.has(id)))fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
+    const models=await Promise.all(modelIds.map(id=>sessionModel(approved.models.get(id))));
+    if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
+    const sessions=teamSessions.registerTeam({scope,models,qualificationId:approved.receiptId,
+      expiresAtMs:approved.expiresAtMs,parentTurnId});
+    return {serviceId:LEEWAY_GPU_PRODUCT.serviceId,activation:'SELECTED_NO_MODEL_EXECUTION',
+      parentTurnId,qualificationId:approved.receiptId,sessions:sessions.map(x=>({
+        modelId:x.modelId,sessionId:x.sessionId,expiresAtMs:x.expiresAtMs})),productionAccepted:false};
+  }
   async function activateModel(request, {client, signal} = {}) {
     const user = principal(client);
     if (!request || Object.keys(request).some(key => key !== 'modelId') || !identity(request.modelId))
       fail('GPU_PROVIDER_ACTIVATION_INVALID');
+    const modelId=request.modelId;
     if (signal?.aborted) fail('GPU_PROVIDER_CANCELLED');
     const approved = await requireReady();
-    if (!approved.models.has(request.modelId)) fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
-    if (!clients.has(user.clientId) && clients.size >= 1024) fail('GPU_PROVIDER_CLIENT_LIMIT');
-    clients.set(user.clientId, {modelId: request.modelId, sessionId: crypto.randomUUID()});
-    return {modelId: request.modelId, activeModel: request.modelId, backend: 'LEEWAY_GPU',
+    if (!approved.models.has(modelId)) fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
+    const key=scopeKey(user);
+    for(const [k,v] of clients)if(v.expiresAtMs<=clock())clients.delete(k);
+    if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
+    if(approved.expiresAtMs<=clock())fail('GPU_PROVIDER_QUALIFICATION_SUBJECT_INVALID');
+    if (!clients.has(key) && clients.size >= 1024) fail('GPU_PROVIDER_CLIENT_LIMIT');
+    clients.set(key, {modelId, sessionId: crypto.randomUUID(),qualificationId:approved.receiptId,expiresAtMs:approved.expiresAtMs});
+    return {modelId, activeModel: modelId, sessionId: clients.get(key).sessionId, backend: 'LEEWAY_GPU',
       activation: 'SELECTED_NO_MODEL_EXECUTION', serviceId: LEEWAY_GPU_PRODUCT.serviceId};
   }
   async function generate(request, {client, signal} = {}) {
     const user = principal(client);
-    const allowed = new Set(['modelId', 'prompt', 'requestId', 'sessionId', 'maxNewTokens']);
+    const allowed = new Set(['modelId', 'prompt', 'requestId', 'sessionId', 'maxNewTokens','parentTurnId']);
     if (!request || Object.keys(request).some(key => !allowed.has(key)) ||
         typeof request.prompt !== 'string' || !request.prompt.trim() || request.prompt.length > 4096)
       fail('GPU_PROVIDER_GENERATION_INVALID');
-    const selected = clients.get(user.clientId);
-    if (!selected || selected.modelId !== request.modelId) fail('GPU_PROVIDER_MODEL_NOT_ACTIVE');
+    const teamMode=request.parentTurnId!==undefined;
+    const scope=teamMode?teamScope(client):user;
+    const key=scopeKey(user);
+    const selected = teamMode?null:clients.get(key);
+    if (!teamMode&&(!selected || selected.modelId !== request.modelId)) fail('GPU_PROVIDER_MODEL_NOT_ACTIVE');
     const approved = await requireReady();
     const model = approved.models.get(request.modelId);
     if (!model) fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
     const requestId = request.requestId ?? crypto.randomUUID();
-    const sessionId = request.sessionId ?? selected.sessionId;
+    const sessionId = request.sessionId ?? selected?.sessionId;
+    if (!teamMode&&sessionId!==selected.sessionId)fail('GPU_PROVIDER_SESSION_MISMATCH');
+    if(teamMode&&!identity(request.parentTurnId))fail('GPU_PROVIDER_REQUEST_PROFILE_INVALID');
     const maxNewTokens = request.maxNewTokens ?? Math.min(32, model.plan.contextLimit - 1);
     if (!identity(requestId) || !identity(sessionId) || !Number.isSafeInteger(maxNewTokens) ||
         maxNewTokens < 1 || maxNewTokens > 64) fail('GPU_PROVIDER_REQUEST_PROFILE_INVALID');
     if (signal?.aborted) fail('GPU_PROVIDER_CANCELLED');
     const inputTokens = model.tokenizer.encode(model.tokenizer.chatPrompt(request.prompt), {special: true});
     if (inputTokens.length + maxNewTokens > model.plan.contextLimit) fail('GPU_PROVIDER_CONTEXT_EXCEEDED');
-    const binding = await bindClient(user);
+    let verifySelection;
+    if(teamMode){
+      const identity=await sessionModel(model);
+      verifySelection=()=>teamSessions.resolve({scope,sessionId,model:identity,qualificationId:approved.receiptId,parentTurnId:request.parentTurnId});
+    }else{
+      verifySelection=()=>{if(clients.get(key)!==selected||selected.expiresAtMs<=clock()||selected.qualificationId!==approved.receiptId)fail('GPU_PROVIDER_SESSION_MISMATCH');};
+    }
+    verifySelection();
+    const binding = await bindClient(scope);
     const device = await getDevice({platform: target, deviceId, signal});
     const plan = {...model.plan, inputTokens, maxNewTokens};
     const expectedRequestHash = await inferenceHash(snapshotInferenceRequest({type: 'AI_INFERENCE',
       requestId, sessionId, modelSha256: plan.modelSha256, tokenizerSha256: plan.tokenizerSha256,
       implementationSha256: plan.implementationSha256, contextLimit: plan.contextLimit,
       inputIds: inputTokens, maxNewTokens}));
+    if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
+    verifySelection();
     const result = await executeModel({device, plan, inferenceBinding: binding, requestId, sessionId, signal});
     if (signal?.aborted) fail('GPU_PROVIDER_CANCELLED');
+    verifySelection();
     const e = result?.executionBinding;
     const evidenceKeys = ['requestHash', 'resultHash', 'formulaReceiptSha256', 'formulaReplaySha256',
       'ldWmdReceiptSha256', 'continuumReceiptSha256', 'postReceiptSha256', 'commitAttestationSha256',
@@ -184,9 +235,15 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
     const modelGraphTimings=validateModelGraphTimings(result.modelGraphTimings,
       {promptTokens:inputTokens.length,visibleOutputTokens:result.outputIds.length});
     const performanceTelemetry=validatePerformanceTelemetry(result.performanceTelemetry);
+    if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
+    verifySelection();
     return {serviceId: LEEWAY_GPU_PRODUCT.serviceId, modelId: request.modelId, backend: 'LEEWAY_GPU',
       requestId, sessionId, text: model.tokenizer.decode(result.outputIds), executionBinding: {...executionBinding},
       execution: result.execution, modelGraphTimings, performanceTelemetry, canonicalReceiptIssued: true};
   }
-  return Object.freeze({capabilities, activateModel, generate});
+  function revokeTeamSession({sessionId}={}, {client}={}) {
+    teamSessions.revoke({scope:teamScope(client),sessionId});
+    return {sessionId,selectionRevoked:true,providerExecutionCancellation:'NOT_ESTABLISHED'};
+  }
+  return Object.freeze({capabilities, activateModel, activateTeam, revokeTeamSession, generate});
 }

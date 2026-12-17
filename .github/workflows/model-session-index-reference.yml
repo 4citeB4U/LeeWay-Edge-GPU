@@ -1,0 +1,34 @@
+# LEEWAY HEADER — DO NOT REMOVE
+# REGION: LEEWAY.EDGE_GPU.MODEL_SESSION_INDEX.CI
+# TAG: LEEWAY.DIRECTIVE061.MULTI_MODEL.SESSION_INDEX.CI.V1
+# WHO: ChatGPT outside support. WHAT: hosted reference regression.
+# WHEN: 2026-12-16. WHERE: existing GPU repository.
+# HOW: original provider diagnostic plus candidate reference.
+# WHY: prove session isolation before integration. LICENSE: existing MIT terms.
+name: Model session index reference
+on:
+  push:
+    branches: ['review/directive061-model-session-index-20261216']
+    paths:
+      - 'sdk/model-session-index-reference.mjs'
+      - 'sdk/inference-provider.mjs'
+      - 'tests/virtual-gpu/model-session-index-reference.test.mjs'
+      - '.github/workflows/model-session-index-reference.yml'
+  pull_request:
+    paths:
+      - 'sdk/model-session-index-reference.mjs'
+      - 'sdk/inference-provider.mjs'
+      - 'tests/virtual-gpu/model-session-index-reference.test.mjs'
+      - '.github/workflows/model-session-index-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tests/virtual-gpu/model-session-index-reference.test.mjs tests/virtual-gpu/inference-provider.test.mjs
