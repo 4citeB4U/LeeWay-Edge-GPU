@@ -148,31 +148,33 @@ export function createLeeWayGpuInferenceProvider({models = [], platform, deviceI
     if(!request||Object.keys(request).some(k=>!['modelIds','parentTurnId'].includes(k))||
       !identity(request.parentTurnId)||!Array.isArray(request.modelIds)||request.modelIds.length<1||request.modelIds.length>128||
       !request.modelIds.every(identity)||new Set(request.modelIds).size!==request.modelIds.length)fail('GPU_PROVIDER_TEAM_INVALID');
+    const modelIds=[...request.modelIds],parentTurnId=request.parentTurnId;
     if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
     const approved=await requireReady();
-    if(!request.modelIds.every(id=>approved.models.has(id)))fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
-    const models=await Promise.all(request.modelIds.map(id=>sessionModel(approved.models.get(id))));
+    if(!modelIds.every(id=>approved.models.has(id)))fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
+    const models=await Promise.all(modelIds.map(id=>sessionModel(approved.models.get(id))));
     if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
     const sessions=teamSessions.registerTeam({scope,models,qualificationId:approved.receiptId,
-      expiresAtMs:approved.expiresAtMs,parentTurnId:request.parentTurnId});
+      expiresAtMs:approved.expiresAtMs,parentTurnId});
     return {serviceId:LEEWAY_GPU_PRODUCT.serviceId,activation:'SELECTED_NO_MODEL_EXECUTION',
-      parentTurnId:request.parentTurnId,qualificationId:approved.receiptId,sessions:sessions.map(x=>({
+      parentTurnId,qualificationId:approved.receiptId,sessions:sessions.map(x=>({
         modelId:x.modelId,sessionId:x.sessionId,expiresAtMs:x.expiresAtMs})),productionAccepted:false};
   }
   async function activateModel(request, {client, signal} = {}) {
     const user = principal(client);
     if (!request || Object.keys(request).some(key => key !== 'modelId') || !identity(request.modelId))
       fail('GPU_PROVIDER_ACTIVATION_INVALID');
+    const modelId=request.modelId;
     if (signal?.aborted) fail('GPU_PROVIDER_CANCELLED');
     const approved = await requireReady();
-    if (!approved.models.has(request.modelId)) fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
+    if (!approved.models.has(modelId)) fail('GPU_PROVIDER_MODEL_NOT_QUALIFIED');
     const key=scopeKey(user);
     for(const [k,v] of clients)if(v.expiresAtMs<=clock())clients.delete(k);
     if(signal?.aborted)fail('GPU_PROVIDER_CANCELLED');
     if(approved.expiresAtMs<=clock())fail('GPU_PROVIDER_QUALIFICATION_SUBJECT_INVALID');
     if (!clients.has(key) && clients.size >= 1024) fail('GPU_PROVIDER_CLIENT_LIMIT');
-    clients.set(key, {modelId: request.modelId, sessionId: crypto.randomUUID(),qualificationId:approved.receiptId,expiresAtMs:approved.expiresAtMs});
-    return {modelId: request.modelId, activeModel: request.modelId, sessionId: clients.get(key).sessionId, backend: 'LEEWAY_GPU',
+    clients.set(key, {modelId, sessionId: crypto.randomUUID(),qualificationId:approved.receiptId,expiresAtMs:approved.expiresAtMs});
+    return {modelId, activeModel: modelId, sessionId: clients.get(key).sessionId, backend: 'LEEWAY_GPU',
       activation: 'SELECTED_NO_MODEL_EXECUTION', serviceId: LEEWAY_GPU_PRODUCT.serviceId};
   }
   async function generate(request, {client, signal} = {}) {
