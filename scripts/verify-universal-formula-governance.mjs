@@ -55,7 +55,29 @@ const sha256 = bytes => crypto
   .update(bytes)
   .digest('hex');
 
+// The reference is the existing immutable Memory Authority pin, not a
+// mutable marker-only document or an independently invented law.
+function governanceBlock(text) {
+  if (text.split(begin).length !== 2 || text.split(end).length !== 2) return null;
+  const start = text.indexOf(begin);
+  const stop = text.indexOf(end);
+  if (start >= stop) return null;
+  const block = text.slice(start, stop + end.length);
+  return block.includes('LEEWAY-FORMULA-v1.0') ? block : null;
+}
+
 let failures = 0;
+let expectedBlock = null;
+if (fs.existsSync('MEMORY.md')) {
+  const reference = fs.readFileSync('MEMORY.md');
+  if (sha256(reference) === expectedMemory) {
+    expectedBlock = governanceBlock(reference.toString('utf8'));
+  }
+}
+if (expectedBlock === null) {
+  console.error('CANONICAL_GOVERNANCE_REFERENCE_INVALID');
+  failures++;
+}
 
 for(const file of required){
 
@@ -69,10 +91,8 @@ for(const file of required){
   const text = bytes.toString('utf8');
 
   if(
-    text.split(begin).length!==2 ||
-    text.split(end).length!==2 ||
-    text.indexOf(begin)>=text.indexOf(end) ||
-    !text.includes('LEEWAY-FORMULA-v1.0')
+    expectedBlock === null ||
+    governanceBlock(text) !== expectedBlock
   ){
     console.error('INVALID_GOVERNANCE:',file);
     failures++;
